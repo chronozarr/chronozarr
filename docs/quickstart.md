@@ -54,7 +54,7 @@ rasters/
   ndvi_2024-03.tif
 ```
 
-A date can be written `20240131`, `2024-01-31` or `2024-01`. All files must share a north-up grid with the same coordinate system, size, pixel size and position. They must also have the same bands, data type, scale, offset, units and nodata value. The [overview defines common terms](what-is.md#terms-used-in-these-guides).
+A date can be written `20240131`, `2024-01-31` or `2024-01`. All files must share a north-up grid with the same coordinate system, size, pixel size and position. They must also have the same bands, data type, scale, offset and units. Nodata values may differ; `convert` records their validity in a shared mask. The [overview defines common terms](what-is.md#terms-used-in-these-guides).
 
 Replace `sample` with your own folder in step 3.
 

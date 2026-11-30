@@ -143,6 +143,12 @@ def _tunnel_url(tunnel: _Tunnel, *, timeout: float = _START_TIMEOUT_SECONDS) -> 
         if status is not None:
             detail = "\n".join(tunnel.logs.recent())
             suffix = f" Output: {detail}" if detail else ""
+            if re.search(r"\bquick tunnel provisioning failed with status 429\b", detail, re.I):
+                suffix = (
+                    " Cloudflare rate-limited quick-tunnel creation (HTTP 429). Try sharing "
+                    "again later. Use `chronozarr preview STORE` to view locally, or "
+                    "`chronozarr publish` for permanent hosting." + suffix
+                )
             raise OSError(f"cloudflared exited before creating a tunnel (exit {status}).{suffix}")
         time.sleep(_POLL_SECONDS)
     raise OSError(

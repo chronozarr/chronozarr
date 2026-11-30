@@ -92,6 +92,7 @@ A tunnel targets a port, not a program. `share` starts its own server and checks
 | Symptom | Cause and fix |
 |---|---|
 | `cloudflared is required ... but was not found` | Install it (see above) and run the command again |
+| `HTTP 429` while creating a quick tunnel | Cloudflare throttled quick-tunnel creation. Wait and try again later. Use [preview](preview.md) locally, or [publish](publish.md) for permanent hosting. |
 | `cloudflared exited ...` | cloudflared could not reach Cloudflare. Check your network connection, or a firewall that blocks outgoing connections, and run the command again |
 | `the tunnel did not serve this store within 90 seconds` | The new address did not start working in time. Run the command again |
 | `chronozarr link` on the new address prints `does not resolve yet` | It ran before the address worked. It waits up to 90 seconds, as `share` does, then prints the link. Run `link` after `share` prints `open:`. Behind a proxy, `link` does not wait, because the proxy looks the name up |
