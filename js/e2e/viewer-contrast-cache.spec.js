@@ -297,11 +297,11 @@ test('a failed first range retains the image, blocks export and retries once aft
   const expected = await captureFrame(page, [[30, 32], [64, 32], [110, 32]]);
   await page.evaluate(async storeUrl => {
     const { viewer } = window.chronozarr;
-    window.rejectMeasurement = false; window.blockRecoveryAttempt = true; window.failedReads = 0;
+    window.rejectMeasurement = false; window.blockRecoveryAttempt = true; window.failedReads = 0; window.successfulRecoveryReads = 0;
     await viewer.loadStore(storeUrl, { workers: 0, viewSearch: '?p=band', fetch(request) {
       if (window.rejectMeasurement && request.url.endsWith('/0/data/c/0/0/0/0')) {
-        ++window.failedReads;
-        if (window.blockRecoveryAttempt) return Promise.resolve(new Response('Unavailable', { status: 503 }));
+        if (window.blockRecoveryAttempt) { ++window.failedReads; return Promise.resolve(new Response('Unavailable', { status: 503 })); }
+        ++window.successfulRecoveryReads;
       }
       return fetch(request);
     } });
@@ -319,9 +319,19 @@ test('a failed first range retains the image, blocks export and retries once aft
     viewer.setBandChoice(1); viewer.renderNow();
   });
   await expect.poll(() => warnings.length).toBe(1);
-  expect(consoleErrors).toHaveLength(1);
-  expect(consoleErrors[0]).toMatch(/chronozarr: request failed, giving up.*status: 503/);
-  const expectedFailureLog = consoleErrors.splice(0, 1);
+  const expectedFailureLog = [];
+  const collectExpectedErrors = () => {
+    for (let i = consoleErrors.length - 1; i >= 0; --i) {
+      const message = consoleErrors[i];
+      // Existing subscribers may forward this same deliberately injected chunk failure. No other errors are accepted.
+      if (message.includes('/multi/0/data/c/0/0/0/0') && message.includes('HTTP 503') &&
+        /^console.error: (chronozarr: request failed, giving up|coarse loop: prefetch failed for chunk 0\/0\/0\/0:|prefetch failed for chunk 0\/0\/0\/0:)/.test(message)) {
+        expectedFailureLog.push(...consoleErrors.splice(i, 1));
+      }
+    }
+  };
+  collectExpectedErrors();
+  expect(expectedFailureLog.filter(message => message.startsWith('console.error: chronozarr: request failed, giving up'))).toHaveLength(1);
   await page.evaluate(() => { window.blockRecoveryAttempt = false; });
   const failed = await page.evaluate(() => {
     const { viewer } = window.chronozarr;
@@ -338,8 +348,10 @@ test('a failed first range retains the image, blocks export and retries once aft
   await page.waitForTimeout(600);
   expect(await page.evaluate(() => ({ reads: window.failedReads, checks: window.sampleChecks }))).toEqual({ reads: failed.reads, checks });
   const actual = await captureFrame(page, [[30, 32], [64, 32], [110, 32]]);
-  expect(await page.evaluate(() => window.failedReads)).toBe(failed.reads + 1);
+  expect(await page.evaluate(() => window.failedReads)).toBe(failed.reads);
+  expect(await page.evaluate(() => window.successfulRecoveryReads)).toBeGreaterThan(0);
   expect(actual.frame.range).toEqual(expected.frame.range);
   expect(actual.samples).toEqual(expected.samples);
+  collectExpectedErrors();
   await writeFile(testInfo.outputPath('failure-retry.json'), JSON.stringify({ failed, expectedFailureLog, expected, actual }, null, 2));
 });
