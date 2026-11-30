@@ -45,10 +45,12 @@ validity from the stored values, and store validation cannot detect that loss.
 - Automatic contrast uses the complete sample set and its validity masks.
   Missing reader data or masks are read again, one cell at a time. A partial
   cache no longer biases the range or admits masked outliers.
-- An empty first view leaves its range unset. Moving to valid data measures
-  the range. Persistent contrast-read failures report `contrast_unavailable`
-  and settle the viewer's waiters. Check the connection, then change the view
-  or choose Auto stretch to try again.
+- An empty first view leaves an automatic single-band or dual-pol range unset.
+  Moving to valid data measures the range. Persistent contrast-read failures
+  report `contrast_unavailable` and settle the viewer's waiters.
+  Check the connection, then change the view or choose Auto stretch to try again.
+- Playback now updates cache priority for its selected level while buffering.
+  This fixes a startup stall caused by normal-resolution data crowding out coarse frames.
 - Loop export waits for the paused view's contrast before recording. Cancel
   also works during preparation. A store or view change during preparation
   refuses the export with an explanation.

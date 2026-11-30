@@ -147,11 +147,26 @@ test('the first Export click waits for normal-LOD contrast after a coarser movie
     viewer.store.clearCache();
     window.movieSetup = Promise.all(Array.from({ length: 4 }, (_, t) => viewer.store.ensureRaw(1, 0, 0, t))).then(() => { viewer.setSpeed(1); viewer.play(); });
   });
-  await page.evaluate(() => window.movieSetup);
-  await page.waitForFunction(() => {
-    const { viewer } = window.chronozarr;
-    return viewer.playback.phase === 'playing' && viewer.movieInfo.lod > viewer.movieInfo.baseLod && viewer.shownFrame.lod === viewer.movieInfo.lod;
+  const setup = {};
+  const readSetup = () => page.evaluate(() => {
+    const { viewer } = window.chronozarr, store = viewer.store;
+    return { status: viewer.status, phase: viewer.playback.phase, movie: viewer.movieInfo, shown: viewer.shownFrame,
+      camera: { ...viewer.camera }, canvas: { width: viewer.canvas.width, height: viewer.canvas.height },
+      budgets: store.budgets(), cache: store.cacheInfo(),
+      cachedCoarse: Array.from({ length: store.times.length }, (_, t) => store.hasCachedRaw(1, 0, 0, t)),
+      fits: store.levels.map((level, lod) => store.loopFits(lod, level.gridRows * level.gridCols)) };
   });
+  try {
+    await page.evaluate(() => window.movieSetup);
+    setup.beforeWait = await readSetup();
+    await page.waitForFunction(() => {
+      const { viewer } = window.chronozarr;
+      return viewer.playback.phase === 'playing' && viewer.movieInfo.lod > viewer.movieInfo.baseLod && viewer.shownFrame.lod === viewer.movieInfo.lod;
+    });
+  } finally {
+    try { setup.afterWait = await readSetup(); } catch (error) { setup.readError = error.message; }
+    await writeFile(testInfo.outputPath('movie-setup.json'), JSON.stringify(setup, null, 2));
+  }
   const movie = await page.evaluate(() => ({ info: window.chronozarr.viewer.movieInfo, status: window.chronozarr.viewer.status }));
   await page.locator('#export-btn').click();
   await page.locator('#export-format').selectOption('gif');

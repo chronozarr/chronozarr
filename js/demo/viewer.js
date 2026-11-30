@@ -3092,7 +3092,7 @@ class Viewer {
     // While no store is open the previous store's paused Playback is not asked anything: its callbacks read the store.
     const playback = this.store ? this.#playback : null;
     const playing = playback?.playing ?? false;
-    if (playback && this.#wasPlaying && !playing) {
+    if (playback && playing !== this.#wasPlaying) {
       this.requestRender();
       this.#scheduleUrlSync();
     }
