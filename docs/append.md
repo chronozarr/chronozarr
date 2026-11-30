@@ -22,6 +22,8 @@ The grid, bands, dtype, CRS and nodata of `INPUT` must match `STORE`. For GeoTIF
 
 The append writes the objects that gain a timestep, plus the metadata. Every other object keeps its bytes.
 
+Append stages a local copy before publication. When an object's size and modification time are unchanged, it compares the contents too, so a filesystem timestamp tie cannot hide a rewrite. These comparisons can read the existing store twice in total, in addition to staging and validation; allow for that I/O on large stores.
+
 Append and `chronozarr bands --band-role` share a local store lock. If either writer holds it, wait for it to finish and retry. Both commands need write access to a hidden lock file beside the store and permission to create it when absent. Leave the lock file in place. The operating system releases the lock when the writer exits. Readers can still see an append in progress, so follow the working-copy procedure below.
 
 - An unsharded store writes new chunk objects. This is the encoder default.

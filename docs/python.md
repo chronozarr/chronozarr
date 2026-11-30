@@ -1,10 +1,10 @@
 # Python API
 
-**Package version — 0.5.2.** Follow the [installation guide](quickstart.md#1-install) before using this reference. The [release notes](release-0.5.2.md) describe compatibility and changes since 0.5.1.
+**Package version — 0.5.3.** Follow the [installation guide](quickstart.md#1-install) before using this reference. The [release notes](release-0.5.3.md) describe compatibility and changes since 0.5.2.
 
 The `chronozarr` package writes stores and reads them directly or through xarray. Start with the [quickstart](quickstart.md) or [analysis examples](analyze.md), then use this reference for function details. The `chronozarr.encode` docstring lists all encoder options.
 
-Install the library in the environment where your script or notebook runs, for example with `uv add 'chronozarr[geo]==0.5.2'`. In a uv project, run scripts with `uv run python script.py` and select that environment as your notebook kernel. Installing the standalone CLI does not install the library into your project. For source changes, use the [local-checkout dependency](development.md#python-projects-and-notebooks); the [development CLI](development.md#install-the-command-line-tool) has its own environment too.
+Install the library in the environment where your script or notebook runs, for example with `uv add 'chronozarr[geo]==0.5.3'`. In a uv project, run scripts with `uv run python script.py` and select that environment as your notebook kernel. Installing the standalone CLI does not install the library into your project. For source changes, use the [local-checkout dependency](development.md#python-projects-and-notebooks); the [development CLI](development.md#install-the-command-line-tool) has its own environment too.
 
 ## Write a store
 
@@ -69,7 +69,7 @@ The backend reads lazily. It returns physical values unless you pass `physical=F
 
 Both the backend and `store.to_xarray()` use nanosecond time coordinates where all selected dates fit. Wider date ranges use millisecond coordinates and require xarray 2025.01.2 or newer. `store.times` provides the millisecond coordinates directly.
 
-Install the `dask` extra to pass `chunks=` and get dask arrays, for example with `uv add 'chronozarr[geo,dask]==0.5.2'`. When working from source, include it in the [local-checkout dependency](development.md#python-projects-and-notebooks).
+Install the `dask` extra to pass `chunks=` and get dask arrays, for example with `uv add 'chronozarr[geo,dask]==0.5.3'`. When working from source, include it in the [local-checkout dependency](development.md#python-projects-and-notebooks).
 
 A plain Zarr reader opens a level without chronozarr and returns the stored values. See [Read a store without chronozarr](how-it-works.md#read-a-store-without-chronozarr).
 

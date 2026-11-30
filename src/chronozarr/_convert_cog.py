@@ -108,6 +108,13 @@ def _mask_sidecars(path: Path) -> tuple[Path, Path] | tuple[()]:
     return Path(f"{path}.msk"), Path(f"{path}.MSK")
 
 
+def _tiff_sidecars(path: Path) -> tuple[Path, ...]:
+    """Local TIFF dependencies whose appearance can change an already planned read."""
+    if path.suffix.lower() not in TIFF_SUFFIXES:
+        return ()
+    return (*_mask_sidecars(path), Path(f"{path}.aux.xml"))
+
+
 def _optional_file_version(path: Path) -> _FileVersion | None:
     try:
         return _file_version(path)
@@ -183,13 +190,13 @@ def _frame_grid(src: Any, crs: str | None, bounds: Bounds | None) -> Grid:
 class _CogHeader:
     dataset: str  # what GDAL opens to read it: the file, the raster in a zip or a subdataset
     files: dict[str, _FileVersion]
-    mask_candidates: dict[str, _FileVersion | None]
+    sidecar_candidates: dict[str, _FileVersion | None]
     driver: str  # GDAL driver short name: GTiff, PNG, ...
     grid: Grid
     own_grid: bool  # the file carries its own CRS and geotransform (else `grid` came from options)
     data_indexes: tuple[int, ...]  # 1-based indexes of the data bands, the alpha band excluded
     alpha: int | None  # 1-based index of the alpha band
-    dataset_mask: bool  # the data bands share a per-dataset mask (no alpha)
+    mask_indexes: tuple[int, ...]  # data bands with explicit masks, excluding implicit nodata
     dtype: np.dtype
     nodata: tuple[float | int | str | None, ...]  # declared token per data band
     descriptions: tuple[str | None, ...]
@@ -209,12 +216,12 @@ def _open_planned_raster(uri: str, header: _CogHeader) -> Iterator[Any]:
     import rasterio
 
     _check_file_versions(header.files)
-    for path, version in header.mask_candidates.items():
+    for path, version in header.sidecar_candidates.items():
         if path not in header.files and _optional_file_version(Path(path)) != version:
             raise SourceFileChangedError(path)
     with rasterio.Env(**_gdal_env(header.dataset)), open_raster(header.dataset) as src:
         yield src
-        _check_file_versions(header.mask_candidates)
+        _check_file_versions(header.sidecar_candidates)
         if _raster_file_versions(_local_path(uri), src) != header.files:
             raise SourceFileChangedError(uri)
 
@@ -227,8 +234,10 @@ def _has_local_tiff_mask(uri: str) -> bool:
 def _gdal_env(uri: str) -> dict[str, str]:
     """GDAL options for opening `uri`: no directory listing or sidecar probes, which cost a
     request each over HTTP, except for formats that keep georeferencing in sidecars. A local
-    GeoTIFF with a mask sidecar needs sidecar probes too."""
-    if uri.split("?", 1)[0].lower().endswith(SIDECAR_SUFFIXES) or _has_local_tiff_mask(uri):
+    GeoTIFF with an external mask or PAM metadata needs sidecar probes too."""
+    path = _local_path(uri)
+    local_sidecar = path is not None and any(p.is_file() for p in _tiff_sidecars(path))
+    if uri.split("?", 1)[0].lower().endswith(SIDECAR_SUFFIXES) or local_sidecar:
         return {**GDAL_ENV, "GDAL_DISABLE_READDIR_ON_OPEN": "TRUE"}
     return GDAL_ENV
 
@@ -251,8 +260,8 @@ def _read_header(
         # Let GDAL give its normal diagnostic if the source is missing or cannot be opened.
         pass
     try:
-        mask_candidates = (
-            {str(sidecar): _optional_file_version(sidecar) for sidecar in _mask_sidecars(path)}
+        sidecar_candidates = (
+            {str(sidecar): _optional_file_version(sidecar) for sidecar in _tiff_sidecars(path)}
             if path is not None
             else {}
         )
@@ -275,8 +284,14 @@ def _read_header(
             if len(dtypes) > 1:
                 raise ValueError(f"its data bands have different dtypes {sorted(dtypes)}")
             dtype = np.dtype(dtypes.pop())
-            dataset_mask = alpha is None and any(
-                MaskFlags.per_dataset in src.mask_flag_enums[i - 1] for i in indexes
+            # GDAL reports a dedicated per-band mask with flags=0.
+            flags = src.mask_flag_enums
+            mask_indexes = (
+                ()
+                if alpha is not None
+                else tuple(
+                    i for i in indexes if not flags[i - 1] or MaskFlags.per_dataset in flags[i - 1]
+                )
             )
             descriptions = tuple(src.descriptions[i - 1] or None for i in indexes)
             if subdataset is not None and len(indexes) == 1 and descriptions[0] is None:
@@ -289,13 +304,13 @@ def _read_header(
             header = _CogHeader(
                 dataset=dataset,
                 files=_raster_file_versions(path, src),
-                mask_candidates=mask_candidates,
+                sidecar_candidates=sidecar_candidates,
                 driver=src.driver,
                 grid=grid,
                 own_grid=src.crs is not None and not src.transform.is_identity,
                 data_indexes=indexes,
                 alpha=alpha,
-                dataset_mask=dataset_mask,
+                mask_indexes=mask_indexes,
                 dtype=dtype,
                 nodata=tokens,
                 descriptions=descriptions,
@@ -308,7 +323,7 @@ def _read_header(
                 units=tuple(src.units[i - 1] or None for i in indexes),
                 pixel_interleaved=src.driver == "GTiff" and src.interleaving == Interleaving.pixel,
             )
-            _check_file_versions({**before_open, **mask_candidates})
+            _check_file_versions({**before_open, **sidecar_candidates})
             return header
     except SubdatasetChoiceError:
         raise
@@ -422,6 +437,7 @@ def _timestep_header(header: _CogHeader, numbers: tuple[int, ...]) -> _CogHeader
     return replace(
         header,
         data_indexes=numbers,
+        mask_indexes=tuple(number for number in numbers if number in header.mask_indexes),
         nodata=nodata,
         descriptions=tuple(header.descriptions[i] for i in positions),
         colors=tuple(header.colors[i] for i in positions),
@@ -604,7 +620,7 @@ class CogManifestSource(Source):
         self._tile_headers = dict(good)
         self._file_versions: dict[str, _FileVersion | None] = {}
         for header in headers:
-            for path, version in (*header.files.items(), *header.mask_candidates.items()):
+            for path, version in (*header.files.items(), *header.sidecar_candidates.items()):
                 if self._file_versions.setdefault(path, version) != version:
                     raise SourceFileChangedError(path)
         if self._layout is not None:
@@ -640,7 +656,7 @@ class CogManifestSource(Source):
         explicit = []
         if any(h.alpha is not None for h in headers):
             explicit.append("alpha band")
-        if any(h.dataset_mask for h in headers):
+        if any(h.mask_indexes for h in headers):
             explicit.append(
                 "GeoTIFF .msk sidecar"
                 if any(_has_local_tiff_mask(h.dataset) for h in headers)
@@ -954,6 +970,8 @@ class CogManifestSource(Source):
             "dtype": self.info.dtype.name,
             "nodata": self.info.nodata,
             "mask": self.info.mask,
+            # Earlier stages may have discarded dedicated per-band masks.
+            **({"mask_validity": "gdal-band-masks-v1"} if self.info.mask else {}),
             "validity": self.info.validity,
             "resampling": self.resampling if self.warped else None,
             "warped": sorted(self.warped),
@@ -1028,15 +1046,16 @@ class CogManifestSource(Source):
     ) -> np.ndarray:
         """(rows, cols) bool of what the source itself declares valid.
 
-        Its alpha band if it has one (nonzero), else its per-dataset mask, else, with
-        an automatic nodata, GDAL's band masks from the nodata value; valid in every data band.
+        Its alpha band if present, else the intersection of its explicit band masks.
+        With automatic nodata, include GDAL's implicit masks for the other data bands.
         """
         if header.alpha is not None:
             return src.read(header.alpha, window=window) != 0
-        if header.dataset_mask or (
+        if header.mask_indexes or (
             self._auto_nodata and any(token is not None for token in header.nodata)
         ):
-            masks = src.read_masks(list(header.data_indexes), window=window)
+            indexes = header.data_indexes if self._auto_nodata else header.mask_indexes
+            masks = src.read_masks(list(indexes), window=window)
             return (masks != 0).all(axis=0)
         if window is None:
             return np.ones((src.height, src.width), dtype=bool)
