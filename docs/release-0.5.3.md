@@ -1,7 +1,7 @@
 # chronozarr 0.5.3
 
-Candidate: Python and npm **0.5.3** are not published. The available release is 0.5.2.
-See [development installs](development.md) to test this source checkout.
+Python and npm **0.5.3** share this release.
+See the [installation guide](quickstart.md) and [npm viewer guide](viewer-distribution.md) for matching packages.
 
 This patch preserves source validity during raster conversion and makes append
 publication reliable on filesystems with coarse timestamps. The store format
