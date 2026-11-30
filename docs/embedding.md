@@ -232,10 +232,10 @@ The fields are those of the viewer's own status (see [The status](viewer.md#the-
 `frame` has these values:
 
 - `none`: there is no frame to show, because no store is open.
-- `loading`: the frame of `t` is not on screen yet.
+- `loading`: the frame or its contrast is still loading, or a change of view has a render queued.
 - `preview`: a coarser frame of `t` is on screen, as during a fast scrub.
 - `settled`: the frame of `t` is on screen at the level that the view settles on.
-- `unavailable`: the chunks of the frame of `t` failed for good.
+- `unavailable`: the frame exceeds GPU capacity, its missing chunks have failed, or its contrast cannot be measured.
 
 `playback` has these values:
 
@@ -265,6 +265,8 @@ window.addEventListener('message', (event) => {
 | `no_store` | The iframe URL has no `store`. |
 | `store_open_failed` | The store could not be opened. It was not found, it has no CORS or it is not a chronozarr store. The viewer also sends this code when the `store` parameter cannot be read as an address. `message` has the reason. |
 | `chunk_load_failed` | A chunk could not be read after retries. The cell keeps its previous data and the viewer retries it. The viewer shows a toast for this error. |
+| `gpu_capacity` | The view needs more GPU chunk slots than the device can hold. Zoom in or use a store with a coarser pyramid level. |
+| `contrast_unavailable` | Automatic contrast could not be measured after read failures. Check the connection and access, then change the view or choose Auto stretch to try again. |
 | `playback_failed` | Playback paused because the loop could not be buffered. |
 | `internal` | A command failed unexpectedly. The browser console has the stack. |
 

@@ -4,7 +4,8 @@ Python and npm **0.5.3** share this release.
 See the [installation guide](quickstart.md) and [npm viewer guide](viewer-distribution.md) for matching packages.
 
 This patch preserves source validity during raster conversion and makes append
-publication reliable on filesystems with coarse timestamps. The store format
+publication reliable on filesystems with coarse timestamps. It also corrects
+viewer contrast after data or masks leave the reader cache. The store format
 and JavaScript reader are unchanged.
 
 ## Raster conversion
@@ -39,11 +40,22 @@ validity from the stored values, and store validation cannot detect that loss.
   stored fractional precision. Without `Z`, the same selector keeps its minute
   prefix meaning.
 
-## Viewer follow-ups
+## Viewer
 
-Programmatic cache pressure can leave automatic contrast ranges stale or let
-masked outliers affect the range. This was reproduced with a reader cache
-smaller than the visible frame and with heavy mask preloading through the reader
-API. Stored samples and GPU validity masks remain correct. In those cases,
-restoring cache capacity, reloading the visible data and masks, then toggling
-auto exposure restored the range. These display issues remain open follow-ups.
+- Automatic contrast uses the complete sample set and its validity masks.
+  Missing reader data or masks are read again, one cell at a time. A partial
+  cache no longer biases the range or admits masked outliers.
+- An empty first view leaves its range unset. Moving to valid data measures
+  the range. Persistent contrast-read failures report `contrast_unavailable`
+  and settle the viewer's waiters. Check the connection, then change the view
+  or choose Auto stretch to try again.
+- Loop export waits for the paused view's contrast before recording. Cancel
+  also works during preparation. A store or view change during preparation
+  refuses the export with an explanation.
+
+## Sharing
+
+When Cloudflare throttles quick-tunnel creation with HTTP 429, `share` explains
+the failure and suggests trying later. Use [preview](preview.md) locally, or
+[publish](publish.md) for permanent hosting. The original exit status and
+Cloudflare diagnostic are retained.

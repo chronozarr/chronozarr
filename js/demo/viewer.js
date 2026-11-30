@@ -189,6 +189,9 @@ class Viewer {
   /** Linear stretch of a single band that is not reflectance: the [lo, hi] range (null until measured) and whether the user set it. */
   #autoExposure = false;
   #exposureView = null;
+  #contrastRevision = 0;
+  /** One recovery: reading → retrying (bounded) or unavailable; detached before any abort observer runs. */
+  #contrastJob = null;
   #linear = { range: null, manual: false };
   /** The three per-channel [lo, hi] ranges of the dual-pol composite (null until measured). Held while the timestep changes. */
   #channelRanges = null;
@@ -486,7 +489,7 @@ class Viewer {
     const controllers = [
       this.#openController, this.#bufferPump?.controller, this.#probePump?.controller,
       ...this.#retiringPumps.splice(0), this.#coarseLoop?.controller, this.#wave?.controller,
-      this.#prefetchAbort, this.#chart?.controller,
+      this.#prefetchAbort, this.#chart?.controller, this.#contrastJob?.controller,
     ];
     this.#openController = null;
     this.#bufferPump = null;
@@ -495,6 +498,8 @@ class Viewer {
     this.#wave = null;
     this.#prefetchAbort = null;
     this.#chart = null;
+    clearTimeout(this.#contrastJob?.retryTimer);
+    this.#contrastJob = null;
     // Detach before pausing so the playback callback cannot publish status or queue work during teardown.
     // Close near the end, after the work that still holds its requests has stopped.
     const store = this.store;
@@ -544,6 +549,7 @@ class Viewer {
    * cells the new view is waiting for.
    */
   #beginView(kind) {
+    this.#invalidateContrast();
     this.#viewTiming = { kind, startedAt: performance.now(), coarseAt: null, fullAt: null };
     if (kind === 'camera') {
       this.#cameraMovedAt = performance.now();
@@ -805,15 +811,70 @@ class Viewer {
     return this.#formatTime(t);
   }
 
+  /** Pause, wait for the current view's contrast, then capture an export without crossing a store or view change. */
+  async prepareExportSession({ signal, ...options } = {}) {
+    const generation = this.#storeGeneration;
+    const revision = this.#contrastRevision;
+    const colormap = this.colormap;
+    const requireStartingView = () => {
+      if (generation !== this.#storeGeneration) throw new Error('The dataset changed during export. Start the export again.');
+      if (revision !== this.#contrastRevision || colormap !== this.colormap) throw new Error('The view changed during export preparation. Start the export again.');
+    };
+    if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+    if (!this.store) throw new Error('createExportSession needs an open store: none is open');
+    const sessionSignal = this.#openController?.signal;
+    this.pause();
+    requireStartingView();
+    const key = this.#contrastKey(this.#targetLod(), this.t);
+    const waiting = new AbortController();
+    const signals = [signal, sessionSignal].filter(Boolean);
+    const onAbort = () => waiting.abort();
+    for (const source of signals) {
+      source.addEventListener('abort', onAbort, { once: true });
+      if (source.aborted) waiting.abort();
+    }
+    try {
+      await this.whenSettled({ signal: waiting.signal });
+    } catch (error) {
+      requireStartingView();
+      throw error;
+    } finally {
+      for (const source of signals) source.removeEventListener('abort', onAbort);
+    }
+    requireStartingView();
+    if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+    if (key !== this.#contrastKey(this.#targetLod(), this.t)) throw new Error('The view changed during export preparation. Start the export again.');
+    const session = this.createExportSession(options);
+    try {
+      requireStartingView();
+      if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+      if (key !== this.#contrastKey(this.#targetLod(), this.t)) throw new Error('The view changed during export preparation. Start the export again.');
+      return session;
+    } catch (error) {
+      session.close();
+      throw error;
+    }
+  }
+
   /**
    * An offscreen renderer for exporting the view on screen (same cells, camera center, product and colour
    * stretch), at `scale` times the canvas size. The level is the normal one when `timesteps` steps of the
    * visible cells fit the decoded cache, else the coarser one a movie would play at. It has its own small
    * texture pool and reads the decoded chunk cache, so the viewer keeps working while it runs. See export.js.
-   * `timesteps` defaults to every timestep of the store. It throws while no store is open.
+   * `timesteps` defaults to every timestep of the store. It throws while no store is open or display contrast is pending.
    */
   createExportSession({ scale = 1, timesteps } = {}) {
     if (this.store === null) throw new Error('createExportSession needs an open store: none is open');
+    if (this.#contrastJob?.phase === 'unavailable') throw new Error('Display contrast is unavailable. Check the store connection and change the view or choose Auto stretch to try again.');
+    if ((this.#usesLinearRange() && this.#linear.range === null || this.#usesChannelRanges() && this.#channelRanges === null) &&
+      this.#exposureView === this.#contrastKey(this.#targetLod(), this.t)) {
+      throw new Error('This view has no valid contrast samples. Select a timestep or area with valid data before exporting.');
+    }
+    if (this.#contrastJob !== null || (this.#needsShadowStretch() && this.#stretchLo === null) ||
+      (this.#usesLinearRange() && this.#linear.range === null) || (this.#usesChannelRanges() && this.#channelRanges === null) ||
+      (this.#autoExposure && (this.#usesLinearRange() || this.#usesChannelRanges()) && this.#exposureView !== this.#contrastKey(this.#targetLod(), this.t))) {
+      throw new Error('Display contrast is still loading. Wait for the view to settle and try the export again.');
+    }
     const { store } = this;
     if (timesteps === undefined) timesteps = store.times.length;
     const generation = this.#storeGeneration;
@@ -934,6 +995,7 @@ class Viewer {
 
   setProduct(index) {
     if (!this.products[index]?.available) return;
+    this.#invalidateContrast();
     this.productIndex = index;
     this.#linear = { range: null, manual: false };
     this.#channelRanges = null;
@@ -958,6 +1020,7 @@ class Viewer {
   }
 
   setBandChoice(index) {
+    this.#invalidateContrast();
     this.bandChoice = index;
     $('band-select').value = String(index);
     this.#linear = { range: null, manual: false };
@@ -1022,18 +1085,32 @@ class Viewer {
 
   /**
    * Resolves with the status once nothing is pending: no store is opening, and the frame is 'settled', 'unavailable'
-   * or 'none'. It resolves on the next microtask when that holds already. A view change made before the call is waited
+   * or 'none', and display contrast is complete. It resolves on the next microtask when that holds already. A view change made before the call is waited
    * for (its queued render makes the frame read 'loading'), and so is a fast scrub's preview, which sharpens when the
    * scrub ends. It also resolves when the frame cannot be had and when an open fails.
    */
-  whenSettled() {
+  whenSettled({ signal } = {}) {
+    if (signal?.aborted) return Promise.reject(new DOMException('Aborted', 'AbortError'));
     if (this.#settled()) return Promise.resolve(this.status);
-    return new Promise((resolve) => this.#settledWaiters.push(resolve));
+    return new Promise((resolve, reject) => {
+      const finish = (status) => {
+        signal?.removeEventListener('abort', onAbort);
+        resolve(status);
+      };
+      const onAbort = () => {
+        const index = this.#settledWaiters.indexOf(finish);
+        if (index >= 0) this.#settledWaiters.splice(index, 1);
+        reject(new DOMException('Aborted', 'AbortError'));
+      };
+      signal?.addEventListener('abort', onAbort, { once: true });
+      this.#settledWaiters.push(finish);
+    });
   }
 
   /** The frame of the status: the outcome of the last render, or 'loading' while a store is open and a render is queued. */
   #currentFrame() {
-    return this.#rafId !== 0 && this.#session.state === 'open' ? 'loading' : this.#frameOutcome;
+    if (this.#session.state === 'open' && this.#contrastJob?.phase === 'unavailable') return 'unavailable';
+    return (this.#rafId !== 0 || this.#contrastJob !== null) && this.#session.state === 'open' ? 'loading' : this.#frameOutcome;
   }
 
   /** Whether nothing is pending (see whenSettled). */
@@ -1160,14 +1237,15 @@ class Viewer {
     const painted = choice !== null && (force || this.#dirty || !same) && this.#paintFrame(choice, lod);
     const showing = choice !== null && (painted || (same && !this.#dirty)) && choice.kind === 'target';
     const timing = this.#viewTiming;
-    if (timing && (painted || same) && choice.t === t) {
+    if (timing && (painted || (same && !this.#dirty)) && this.#contrastJob === null && choice.t === t) {
       const now = performance.now();
       timing.coarseAt ??= now;
       if (choice.kind === 'target') timing.fullAt ??= now;
     }
     if (choice === null) this.#noteKept(lod, t);
     else this.#keptKey = null;
-    this.#setLoading(!showing);
+    const contrastUnavailable = this.#contrastJob?.phase === 'unavailable';
+    this.#setLoading(!showing && !contrastUnavailable);
 
     if (showing) {
       this.#wave?.controller.abort();
@@ -1176,8 +1254,8 @@ class Viewer {
       this.#gpuFill.schedule();
       if (!sampled) this.#schedulePrefetch();
     } else if (missing.length === 0) {
-      // Everything is in memory but a frame could not be drawn whole (a slot could not be had): try again next frame.
-      this.requestRender();
+      // Contrast owns its recovery and retry timer; only a missing GPU slot needs another animation frame.
+      if (this.#contrastJob === null) this.requestRender();
     } else if (!sampled) {
       this.#requestCells(lod, missing, t);
       // Cells that failed for good no longer hold anything back: keep prefetching for the ones that work.
@@ -1193,7 +1271,7 @@ class Viewer {
     // The failures of the wave count only for its own level and timestep: a sampled scrub does not start a wave for this one.
     const wave = this.#wave;
     const failedForGood = !showing && wave !== null && wave.lod === lod && wave.t === t && this.#failedForGood(missing);
-    this.#frameOutcome = frameOutcome(true, showing, sharp, missing.length, failedForGood);
+    this.#frameOutcome = contrastUnavailable ? 'unavailable' : frameOutcome(true, showing, sharp, missing.length, failedForGood);
     this.#updateFrameDate(missing);
     if (this.#gaps.visible) this.#drawGapOverlay();
     const ms = performance.now() - started;
@@ -1209,7 +1287,7 @@ class Viewer {
 
   /**
    * Draw one whole frame: upload what is not on the GPU yet, clear, draw every visible cell of the level. Returns
-   * false, drawing nothing, if some cell could not be had after all (the canvas keeps what it shows).
+   * false, drawing nothing, if a cell or its first complete contrast measurement is unavailable (the canvas keeps what it shows).
    */
   #paintFrame({ lod, t, kind }, targetLod) {
     const { renderer, canvas } = this;
@@ -1225,22 +1303,13 @@ class Viewer {
     }
     // The opening overview has provisional display ranges. A resize can reset view timing before the first sharp paint.
     const sharp = kind === 'target' && (!this.#scrubCoarser || lod <= this.#scrubMemo.baseLod);
-    if (sharp && this.paintedT < 0 && this.#shown && extraOverviewLod(this.store.levels) !== null) {
+    const contrastKey = this.#contrastKey(lod, t);
+    if (sharp && this.paintedT < 0 && this.#shown && extraOverviewLod(this.store.levels) !== null && this.#exposureView !== contrastKey) {
       this.#stretchLo = null;
       if (!this.#linear.manual) this.#linear.range = null;
       this.#channelRanges = null;
     }
-    if (this.#autoExposure && (this.#usesLinearRange() || this.#usesChannelRanges())) {
-      const key = [lod, t, this.productIndex, this.bandChoice, this.camera.cx, this.camera.cy, this.camera.scale, canvas.width, canvas.height].join('/');
-      if (key !== this.#exposureView) {
-        if (this.#usesLinearRange()) this.#measureLinear(lod, cells, t);
-        if (this.#usesChannelRanges()) this.#measureChannelRanges(lod, cells, t);
-        this.#exposureView = key;
-      }
-    }
-    if (this.#stretchLo === null) this.#stretchLo = this.#computeStretch(lod, cells, t);
-    if (this.#linear.range === null && this.#usesLinearRange()) this.#measureLinear(lod, cells, t);
-    if (this.#channelRanges === null && this.#usesChannelRanges()) this.#measureChannelRanges(lod, cells, t);
+    if (!this.#measureContrast(lod, cells, t, contrastKey)) return false;
     renderer.beginPaint(
       {
         width: canvas.width,
@@ -1980,56 +2049,185 @@ class Viewer {
     return Boolean(displayMode(this.products[this.productIndex], this.bands, this.bandChoice, this.dtype).perChannel);
   }
 
-  /**
-   * Calls `visit` with the stored values (one per band) of about STRETCH_SAMPLES_PER_CELL pixels of each cell at
-   * timestep t, leaving out the pixels the validity mask marks invalid.
-   */
-  #sampleCells(lod, cells, t, visit, viewportOnly = false) {
+  /** Cancel after the caller finishes its state changes: custom fetch abort observers may reenter loadStore(). */
+  #cancelContrast() {
+    const job = this.#contrastJob;
+    this.#contrastJob = null;
+    if (!job) return;
+    clearTimeout(job.retryTimer);
+    queueMicrotask(() => job.controller.abort());
+  }
+
+  #invalidateContrast() {
+    this.#dirty = true;
+    ++this.#contrastRevision;
+    this.#exposureView = null;
+    this.#cancelContrast();
+  }
+
+  #contrastKey(lod, t) {
+    return [this.#storeGeneration, this.#contrastRevision, lod, t, this.t, this.productIndex, this.bandChoice,
+      this.camera.cx, this.camera.cy, this.camera.scale, this.canvas.width, this.canvas.height].join('/');
+  }
+
+  /** The same sample positions for cached and recovered reads, either whole-cell or clipped to the viewport. */
+  #contrastPixels(lod, row, col, viewportOnly) {
+    const level = this.store.levels[lod];
+    const { width, height } = this.store.cellExtent(lod, row, col);
+    const factor = 2 ** lod;
+    const { cx, cy, scale } = this.camera;
+    const x0 = viewportOnly ? Math.max(0, Math.ceil((cx - this.canvas.width / 2 / scale) / factor - col * level.chunkWidth)) : 0;
+    const x1 = viewportOnly ? Math.min(width, Math.ceil((cx + this.canvas.width / 2 / scale) / factor - col * level.chunkWidth)) : width;
+    const y0 = viewportOnly ? Math.max(0, Math.ceil((cy - this.canvas.height / 2 / scale) / factor - row * level.chunkHeight)) : 0;
+    const y1 = viewportOnly ? Math.min(height, Math.ceil((cy + this.canvas.height / 2 / scale) / factor - row * level.chunkHeight)) : height;
+    const sampleWidth = x1 - x0;
+    const count = Math.max(0, sampleWidth) * Math.max(0, y1 - y0);
+    const stride = Math.max(1, Math.floor(count / STRETCH_SAMPLES_PER_CELL));
+    const pixels = [];
+    for (let i = 0; i < count; i += stride) pixels.push([x0 + i % sampleWidth, y0 + Math.floor(i / sampleWidth)]);
+    return pixels;
+  }
+
+  /** Ratios (NDVI/NDWI) and linear products do not read shadow lift; Water tones its green background and does. */
+  #needsShadowStretch() {
+    const product = this.products[this.productIndex];
+    return displayMode(product, this.bands, this.bandChoice, this.dtype).mode === 'reflectance' && product.id !== 'ndvi' && product.id !== 'ndwi';
+  }
+
+  /** Null is an incomplete CPU view; [] is a complete view with no valid samples. Never accept a subset. */
+  #sampleCells(lod, cells, t, viewportOnly = false) {
     const { store } = this;
-    const level = store.levels[lod];
+    const samples = [];
     for (const [row, col] of cells) {
-      const { width, height } = store.cellExtent(lod, row, col);
-      const mask = this.#peekMaskOrNull(lod, row, col, t);
-      const factor = 2 ** lod;
-      const { cx, cy, scale } = this.camera;
-      const x0 = viewportOnly ? Math.max(0, Math.ceil((cx - this.canvas.width / 2 / scale) / factor - col * level.chunkWidth)) : 0;
-      const x1 = viewportOnly ? Math.min(width, Math.ceil((cx + this.canvas.width / 2 / scale) / factor - col * level.chunkWidth)) : width;
-      const y0 = viewportOnly ? Math.max(0, Math.ceil((cy - this.canvas.height / 2 / scale) / factor - row * level.chunkHeight)) : 0;
-      const y1 = viewportOnly ? Math.min(height, Math.ceil((cy + this.canvas.height / 2 / scale) / factor - row * level.chunkHeight)) : height;
-      const sampleWidth = x1 - x0;
-      const count = sampleWidth * (y1 - y0);
-      const stride = Math.max(1, Math.floor(count / STRETCH_SAMPLES_PER_CELL));
-      for (let i = 0; i < count; i += stride) {
-        const x = x0 + i % sampleWidth;
-        const y = y0 + Math.floor(i / sampleWidth);
-        if (mask && mask[y * level.chunkWidth + x] === 0) continue;
+      const mask = store.hasMask ? store.peekMask(lod, row, col, t) : null;
+      if (store.hasMask && !mask) return null;
+      for (const [x, y] of this.#contrastPixels(lod, row, col, viewportOnly)) {
+        if (mask && mask[y * store.levels[lod].chunkWidth + x] === 0) continue;
         const values = store.samplePixel(lod, row, col, t, x, y);
-        if (values) visit(values);
+        if (!values) return null;
+        samples.push(values);
       }
     }
+    return samples;
+  }
+
+  /** Keep a complete previous range while recovering; without one, keep the previous frame instead of drawing [0, 1]. */
+  #measureContrast(lod, cells, t, key) {
+    if (this.#contrastJob && this.#contrastJob.key !== key) this.#cancelContrast();
+    const shadow = this.#needsShadowStretch();
+    if (shadow && this.#stretchLo === null && ['red', 'green', 'blue'].some((common) => findBand(this.bands, common) < 0)) this.#stretchLo = 0;
+    const stretch = shadow && this.#stretchLo === null;
+    const linear = this.#usesLinearRange() && (this.#linear.range === null || this.#autoExposure) && this.#exposureView !== key;
+    const channels = this.#usesChannelRanges() && (this.#channelRanges === null || this.#autoExposure) && this.#exposureView !== key;
+    if (stretch || linear || channels) {
+      const full = stretch ? this.#sampleCells(lod, cells, t) : null;
+      const range = linear || channels ? (!this.#autoExposure && full !== null ? full : this.#sampleCells(lod, cells, t, this.#autoExposure)) : null;
+      const need = { stretch, linear, channels };
+      if ((stretch && full === null) || ((linear || channels) && range === null)) this.#recoverContrast(lod, cells, t, key, need);
+      else {
+        this.#cancelContrast();
+        this.#acceptContrast(full, range, key, need);
+      }
+    } else this.#exposureView = key;
+    return this.#contrastJob?.phase !== 'unavailable' && (!shadow || this.#stretchLo !== null) &&
+      (!this.#usesLinearRange() || this.#linear.range !== null || this.#exposureView === key) &&
+      (!this.#usesChannelRanges() || this.#channelRanges !== null || this.#exposureView === key);
+  }
+
+  #acceptContrast(full, range, key, need) {
+    if (need.stretch) this.#stretchLo = this.#computeStretch(full);
+    if (need.linear) this.#measureLinear(range);
+    if (need.channels) this.#measureChannelRanges(range);
+    this.#exposureView = key;
+  }
+
+  /** One cell at a time, at most ~600 pixel samples and one data/mask pair in flight, even below a one-cell cache cap. */
+  #recoverContrast(lod, cells, t, key, need) {
+    if (this.#contrastJob) return;
+    const store = this.store;
+    const job = { key, controller: new AbortController(), retryTimer: 0, attempts: 0, phase: 'reading' };
+    this.#contrastJob = job;
+    // Capture viewport positions before the first await; no stale continuation reads a replacement camera or store.
+    const wanted = cells.map(([row, col]) => ({ row, col,
+      full: need.stretch ? this.#contrastPixels(lod, row, col, false) : [],
+      range: need.linear || need.channels ? this.#contrastPixels(lod, row, col, this.#autoExposure) : [],
+    }));
+    const collect = async () => {
+      const controller = job.controller;
+      const { signal } = controller;
+      ++job.attempts;
+      const current = () => this.#contrastJob === job && job.controller === controller && this.store === store && !signal.aborted && key === this.#contrastKey(lod, t);
+      try {
+        const full = [], range = [];
+        for (const { row, col, full: fullPixels, range: rangePixels } of wanted) {
+          const pixels = [...fullPixels, ...rangePixels];
+          const [values, mask] = await Promise.all([
+            store.readPixels(lod, row, col, t, pixels, { signal }),
+            store.hasMask ? store.getMask(lod, row, col, t, { signal }) : null,
+          ]);
+          if (!current()) return;
+          for (let i = 0; i < pixels.length; i++) {
+            const [x, y] = pixels[i];
+            if (!mask || mask[y * store.levels[lod].chunkWidth + x] !== 0) (i < fullPixels.length ? full : range).push(values[i]);
+          }
+        }
+        if (!current()) return;
+        this.#contrastJob = null;
+        this.#acceptContrast(full, range, key, need);
+        this.#dirty = true;
+        this.requestRender();
+      } catch (error) {
+        if (!current()) return;
+        const permanent = error.status >= 400 && error.status < 500 && error.status !== 408 && error.status !== 429;
+        const terminal = permanent || job.attempts > MAX_CELL_RETRIES;
+        if (terminal) {
+          job.phase = 'unavailable';
+          this.#frameOutcome = 'unavailable';
+          this.#dirty = true;
+          this.#setLoading(false);
+          this.#setProgress(0);
+          this.#firstFrameUnavailable?.();
+          this.requestRender();
+        } else {
+          job.phase = 'retrying';
+          job.retryTimer = setTimeout(() => {
+            if (this.#contrastJob !== job) return;
+            job.controller = new AbortController();
+            job.phase = 'reading';
+            collect();
+          }, CELL_RETRY_DELAY_MS);
+        }
+        // Detach neither a replacement controller nor its observers: this abort belongs only to this attempt.
+        queueMicrotask(() => controller.abort());
+        console.warn('could not measure display contrast:', redactText(error?.message ?? error));
+        // Publishing may synchronously replace the store; all outgoing writes above are finished first.
+        if (terminal) this.#showError('Display contrast unavailable', 'Check the store connection and access. Change the view or choose Auto stretch to try again.', { toast: true, code: 'contrast_unavailable' });
+      }
+    };
+    collect();
   }
 
   /** The range of a linear single band from the data on screen: 2nd to 98th percentile of the valid physical values. */
-  #measureLinear(lod, cells, t) {
+  #measureLinear(samples) {
     const band = this.bands[this.bandChoice];
     const values = [];
-    this.#sampleCells(lod, cells, t, (stored) => {
+    for (const stored of samples) {
       const value = stored[this.bandChoice];
       if (value !== this.#nodata && Number.isFinite(value)) values.push(toPhysical(value, band));
-    }, this.#autoExposure);
+    }
     const range = percentileRange(values);
     if (range) this.#linear = { range, manual: false };
     this.#updateStretchUi();
   }
 
   /** The ranges of the dual-pol composite from the data on screen (see dualPolRanges); kept until the product or the store changes. */
-  #measureChannelRanges(lod, cells, t) {
+  #measureChannelRanges(values) {
     const [copol, crosspol] = this.products[this.productIndex].indices;
     const samples = [];
-    this.#sampleCells(lod, cells, t, (stored) => {
-      if (stored[copol] === this.#nodata || stored[crosspol] === this.#nodata) return;
+    for (const stored of values) {
+      if (stored[copol] === this.#nodata || stored[crosspol] === this.#nodata) continue;
       samples.push([toPhysical(stored[copol], this.bands[copol]), toPhysical(stored[crosspol], this.bands[crosspol])]);
-    }, this.#autoExposure);
+    }
     this.#channelRanges = dualPolRanges(samples) ?? this.#channelRanges;
   }
 
@@ -2042,8 +2240,8 @@ class Viewer {
 
   /** What setAutoExposure does but tell the host: setStretch tells it once, after the range is set. */
   #applyAutoExposure(enabled) {
+    this.#invalidateContrast();
     this.#autoExposure = Boolean(enabled);
-    this.#exposureView = null;
     if (enabled) this.#linear.manual = false;
     this.#updateStretchUi();
     this.#dirty = true;
@@ -2069,7 +2267,9 @@ class Viewer {
 
   /** Back to the range measured from the data on screen. */
   autoStretch() {
+    this.#invalidateContrast();
     this.#linear = { range: null, manual: false };
+    this.#channelRanges = null;
     this.#dirty = true;
     this.requestRender();
     this.#scheduleUrlSync();
@@ -2077,11 +2277,11 @@ class Viewer {
   }
 
   /** 2nd percentile of tone-mapped true-color samples (physical reflectance), kept fixed while scrubbing. 0 without red, green and blue bands. */
-  #computeStretch(lod, cells, t) {
+  #computeStretch(values) {
     const idx = ['red', 'green', 'blue'].map((common) => findBand(this.bands, common));
     if (idx.some((i) => i < 0)) return 0;
     const samples = [];
-    this.#sampleCells(lod, cells, t, (values) => samples.push(idx.map((b) => toPhysical(values[b], this.bands[b]))));
+    for (const stored of values) samples.push(idx.map((b) => toPhysical(stored[b], this.bands[b])));
     return computeStretchLo(samples);
   }
 
@@ -2298,11 +2498,6 @@ class Viewer {
   /** The nodata value to compare stored values with (none for a store with a validity mask: see nodataToCompare). */
   get #nodata() {
     return this.store ? nodataToCompare(this.store) : null;
-  }
-
-  /** The validity mask of a cell at t when the store has one and it is in memory, else null (every pixel counts as valid). */
-  #peekMaskOrNull(lod, row, col, t) {
-    return this.store.hasMask ? (this.store.peekMask(lod, row, col, t) ?? null) : null;
   }
 
   /** Behind the scrub direction costs more while a movie plays: it never goes back. */

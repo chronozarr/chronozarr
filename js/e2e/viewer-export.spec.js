@@ -52,15 +52,18 @@ test('failure to create the export renderer leaves prefetch running', async ({ p
     const { viewer } = window.chronozarr;
     const getContext = HTMLCanvasElement.prototype.getContext;
     HTMLCanvasElement.prototype.getContext = function (kind, ...options) {
-      return kind === 'webgl2' && this !== viewer.canvas ? null : getContext.call(this, kind, ...options);
+      if (kind === 'webgl2' && this !== viewer.canvas) {
+        HTMLCanvasElement.prototype.getContext = getContext;
+        window.rendererCreationFailed = true;
+        return null;
+      }
+      return getContext.call(this, kind, ...options);
     };
-    try {
-      document.getElementById('export-start').click();
-    } finally {
-      HTMLCanvasElement.prototype.getContext = getContext;
-    }
+    // Export preparation may await a pending view before it constructs this offscreen renderer.
+    document.getElementById('export-start').click();
   });
   await expect(page.locator('#export-status')).toContainText('Export failed: Error: WebGL2 is not available');
+  expect(await page.evaluate(() => window.rendererCreationFailed)).toBe(true);
   const error = consoleErrors.findIndex((message) => message.includes('export failed: Error: WebGL2 is not available'));
   expect(error).toBeGreaterThanOrEqual(0);
   consoleErrors.splice(error, 1);

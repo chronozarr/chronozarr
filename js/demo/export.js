@@ -223,10 +223,8 @@ export async function exportLoop(viewer, { format, from, to, stepsPerSecond, sca
   if (!(from >= 0 && to >= from && to < store.times.length)) throw new RangeError(`export range ${from}..${to} is outside 0..${store.times.length - 1}`);
   const storeName = new URL(store.url, location.href).pathname.replace(/\/$/, '').split('/').slice(-2).join(' ');
   const filename = exportFilename(storeName, format, from, to, (t) => viewer.timeLabel(t));
-  viewer.pause();
-  if (viewer.store !== store) throw new Error('The dataset changed during export. Start the export again.');
   const started = performance.now();
-  const session = viewer.createExportSession({ scale, timesteps: to - from + 1 });
+  const session = await viewer.prepareExportSession({ scale, timesteps: to - from + 1, signal });
   try {
     await preload(session, from, to, onProgress, signal);
     const run = format === 'gif' ? encodeGif : recordVideo;
