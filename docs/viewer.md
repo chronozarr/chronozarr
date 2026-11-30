@@ -104,13 +104,13 @@ A browser script can read the viewer's state to decide when to act. This works f
 | Field | Values | Meaning |
 |---|---|---|
 | `store` | `none`, `opening`, `open`, `failed` | `none`: no store is open and none is being opened, as on a page that was given no store. `opening`: a store is being read. `open`: a store is open. `failed`: the last open failed and no store is open. |
-| `frame` | `none`, `loading`, `preview`, `settled`, `unavailable` | The outcome of the last render of the view. `none`: no store is open. `loading`: the frame or its contrast is still loading. The canvas may show a coarser frame, another timestep or nothing yet. `preview`: a coarser frame of the timestep asked for is on the canvas, as during a fast scrub. `settled`: the frame asked for is on the canvas at the level the view settles on. `unavailable`: the frame exceeds GPU capacity, its missing chunks have failed, or its contrast cannot be measured. In the status, `frame` also reads `loading` while a change of view has a render queued. |
+| `frame` | `none`, `loading`, `preview`, `settled`, `unavailable` | The outcome of the last render of the view. `none`: no store is open. `loading`: the frame or its contrast is still loading. The canvas may show a coarser frame, another timestep or nothing yet. `preview`: a coarser frame of the timestep asked for is on the canvas, as during a fast scrub. `settled`: the frame asked for is on the canvas at the level the view settles on. `unavailable`: the frame exceeds GPU capacity, its reader cache cannot retain a needed chunk, its missing chunks have failed, or its contrast cannot be measured. In the status, `frame` also reads `loading` while a change of view has a render queued. |
 | `playback` | `paused`, `starting`, `playing`, `rebuffering` | `paused`: playback is stopped, or no store is open. `starting`: playback was asked for and the viewer loads the frames of the first step. `playing`: the timestep advances at the playback speed. `rebuffering`: playback ran out of frames and waits for them. |
 | `exporting` | `true`, `false` | `true` while an export to MP4, WebM or GIF runs. |
 | `t` | integer | The timestep asked for. |
 | `shownT` | integer or `null` | The timestep of the frame on the canvas. `null` before the first frame. |
 | `level` | integer or `null` | The pyramid level of the frame on the canvas. Level 0 is full resolution. `null` before the first frame. |
-| `error` | `null` or `{code, toast}` | The notice on screen, `null` when there is none. `code` is `store_open_failed`, `no_store`, `chunk_load_failed`, `gpu_capacity`, `contrast_unavailable` or `playback_failed`. See the [error codes of the embedding guide](embedding.md#chronozarrerror). `toast` is `true` for a notice that fades by itself and `false` for the error box that stays until the next open. |
+| `error` | `null` or `{code, toast}` | The notice on screen, `null` when there is none. `code` is `store_open_failed`, `no_store`, `chunk_load_failed`, `gpu_capacity`, `cache_capacity`, `contrast_unavailable` or `playback_failed`. See the [error codes of the embedding guide](embedding.md#chronozarrerror). `toast` is `true` for a notice that fades by itself and `false` for the error box that stays until the next open. |
 
 ### Waiting for the viewer
 
@@ -118,7 +118,7 @@ A browser script can read the viewer's state to decide when to act. This works f
 
 - A change of view made before the call is waited for, including a change of timestep, zoom, centre or product.
 - A `preview` frame is not settled. The wait ends when the scrub ends and the frame at the final level is on the canvas.
-- When the frame cannot be had, it resolves with `frame: 'unavailable'`. The notice names the cause: `chunk_load_failed`, `gpu_capacity` or `contrast_unavailable`.
+- When the frame cannot be had, it resolves with `frame: 'unavailable'`. The notice names the cause: `chunk_load_failed`, `gpu_capacity`, `cache_capacity` or `contrast_unavailable`.
 - When an open fails, it resolves with `store: 'failed'`, `frame: 'none'` and `error.code` `store_open_failed`. A `?store=` value that cannot be read as an address resolves with `store: 'none'` and the same error code.
 - It does not wait for playback to stop, for an export to end or for a notice to fade. Read `playback`, `exporting` and `error` in the status it returns.
 

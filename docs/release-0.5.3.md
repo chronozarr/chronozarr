@@ -51,6 +51,14 @@ validity from the stored values, and store validation cannot detect that loss.
   Check the connection, then change the view or choose Auto stretch to try again.
 - Playback now updates cache priority for its selected level while buffering.
   This fixes a startup stall caused by normal-resolution data crowding out coarse frames.
+- Store replacement and camera changes resume queued GPU uploads. A small
+  reader cache no longer leaves the view loading after all its data arrives.
+  Evicted cells needed by the view are fetched again one at a time, within a
+  bounded retry limit.
+- If the reader cache cannot retain a chunk for upload, the frame becomes
+  `unavailable` with `cache_capacity` ("View cannot be held in memory").
+  Increase the viewer cache budget, zoom in, or use a store with smaller
+  chunks, then reopen it.
 - Loop export waits for the paused view's contrast before recording. Cancel
   also works during preparation. A store or view change during preparation
   refuses the export with an explanation.

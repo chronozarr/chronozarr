@@ -58,6 +58,8 @@ const GPU_UPLOAD_SLICE_MS = 4;
 const LOD_BIAS = 0.5;
 const CELL_RETRY_DELAY_MS = 4000;
 const MAX_CELL_RETRIES = 3;
+// Extra reads after successful delivery but eviction before GPU upload, independent of network-failure retries.
+const MAX_CELL_RECOVERIES = 3;
 const TOAST_MS = 12000;
 const PROGRESS_FADE_MS = 200;
 const SPEED_KEY = 'chronozarr.stepsPerSecond';
@@ -1214,6 +1216,7 @@ class Viewer {
       return { complete: false, ms: performance.now() - started, lod, cells: cells.length };
     }
     const missing = cells.filter(([row, col]) => !this.#cellReady(lod, row, col, t));
+    const capacityUnavailable = missing.length > 0 && this.#wave?.capacityView !== null && this.#wave?.capacityView === this.#viewTiming;
     let choice = chooseFrame({
       targetLod: lod,
       // A scrub that draws coarser than the normal level still takes a complete frame of this timestep at any level up to it.
@@ -1234,7 +1237,7 @@ class Viewer {
 
     const shown = this.#shown;
     const same = choice !== null && shown !== null && shown.lod === choice.lod && shown.t === choice.t;
-    const painted = choice !== null && (force || this.#dirty || !same) && this.#paintFrame(choice, lod);
+    const painted = choice !== null && !capacityUnavailable && (force || this.#dirty || !same) && this.#paintFrame(choice, lod);
     const showing = choice !== null && (painted || (same && !this.#dirty)) && choice.kind === 'target';
     const timing = this.#viewTiming;
     if (timing && (painted || (same && !this.#dirty)) && this.#contrastJob === null && choice.t === t) {
@@ -1245,7 +1248,7 @@ class Viewer {
     if (choice === null) this.#noteKept(lod, t);
     else this.#keptKey = null;
     const contrastUnavailable = this.#contrastJob?.phase === 'unavailable';
-    this.#setLoading(!showing && !contrastUnavailable);
+    this.#setLoading(!showing && !contrastUnavailable && !capacityUnavailable);
 
     if (showing) {
       this.#wave?.controller.abort();
@@ -1258,9 +1261,13 @@ class Viewer {
       if (this.#contrastJob === null) this.requestRender();
     } else if (!sampled) {
       this.#requestCells(lod, missing, t);
+      if (this.store !== store || this.#viewTiming !== timing || this.t !== t) return { complete: false, ms: performance.now() - started, lod, cells: cells.length };
+      if (this.#stopUnadmittedView(this.#view, store, t)) return { complete: false, ms: performance.now() - started, lod, cells: cells.length };
+      // A camera change can cancel the queued upload of a cell that already arrived. Refill from this view even when
+      // its wave already owns every missing read: otherwise CPU eviction can leave that cell missing on both tiers.
+      this.#gpuFill.schedule();
       // Cells that failed for good no longer hold anything back: keep prefetching for the ones that work.
       if (missing.every(([row, col]) => this.#wave.failures.has(`${row}/${col}`))) {
-        this.#gpuFill.schedule();
         this.#schedulePrefetch();
       }
       if (this.#firstFrameUnavailable !== null && this.#failedForGood(missing)) this.#firstFrameUnavailable();
@@ -1271,7 +1278,7 @@ class Viewer {
     // The failures of the wave count only for its own level and timestep: a sampled scrub does not start a wave for this one.
     const wave = this.#wave;
     const failedForGood = !showing && wave !== null && wave.lod === lod && wave.t === t && this.#failedForGood(missing);
-    this.#frameOutcome = contrastUnavailable ? 'unavailable' : frameOutcome(true, showing, sharp, missing.length, failedForGood);
+    this.#frameOutcome = contrastUnavailable || capacityUnavailable ? 'unavailable' : frameOutcome(true, showing, sharp, missing.length, failedForGood);
     this.#updateFrameDate(missing);
     if (this.#gaps.visible) this.#drawGapOverlay();
     const ms = performance.now() - started;
@@ -1952,7 +1959,8 @@ class Viewer {
    * whether the window has more to upload.
    */
   #fillGpuWindow() {
-    const { lod, cells } = this.#view;
+    const view = this.#view;
+    const { lod, cells } = view;
     const { store, renderer, t } = this;
     if (cells.size === 0) return false;
     const steps = Math.max(1, Math.floor((renderer.slots * GPU_FILL_FRACTION) / (cells.size)));
@@ -1978,7 +1986,86 @@ class Viewer {
         }
       }
     }
+    this.#refillUnretainedCell(view, store, t);
     return false;
+  }
+
+  /** Finish current original reads, then recover one lost cell at a time; a lost refill has a bounded retry history. */
+  #refillUnretainedCell(view, store, t) {
+    const wave = this.#wave;
+    if (this.#rafId || this.store !== store || this.#view !== view || !wave || wave.lod !== view.lod || wave.t !== t ||
+      this.t !== t || wave.controller.signal.aborted || wave.capacityView !== null) return;
+    const cells = [...view.cells].map(key => ({ key, row: Number(key.split('/')[0]), col: Number(key.split('/')[1]) }));
+    // A delayed original data or mask read could evict a recovered chunk. Network cooldowns retain their own retry policy.
+    if (cells.some(({ key }) => {
+      const phase = wave.cells.get(key)?.phase;
+      return phase === 'pending' || phase === 'recovering' || (phase === 'failed' && wave.failures.get(key) <= MAX_CELL_RETRIES);
+    })) return;
+    const onGpu = ({ row, col }) => {
+      const slot = this.renderer.peekSlot(chunkKey(view.lod, row, col, t));
+      return slot >= 0 && (!store.hasMask || this.renderer.hasMaskAt(slot));
+    };
+    for (const cell of cells) if (wave.cells.get(cell.key)?.phase === 'recovered') {
+      const entry = wave.cells.get(cell.key);
+      if (!onGpu(cell) && (this.#cellReady(view.lod, cell.row, cell.col, t) || entry.refills >= MAX_CELL_RECOVERIES)) {
+        this.#cacheUnavailable(view, store, wave, cells, t);
+        return;
+      }
+      // A late offscreen demand can displace a completed refill. Retry that loss within the same bounded cell history.
+      entry.phase = 'ready';
+    }
+    const lost = cells.filter(({ key, row, col }) => wave.cells.get(key)?.phase === 'ready' && !this.#cellReady(view.lod, row, col, t));
+    if (lost.length === 0) return;
+    const { key, row, col } = lost[0];
+    const entry = wave.cells.get(key);
+    entry.phase = 'recovering';
+    ++entry.refills;
+    this.#loadCells(wave, [[row, col]]);
+  }
+
+  /** A proven capacity failure with no admitted data must settle even when the page grants no animation frame. */
+  #stopUnadmittedView(view, store, t) {
+    const wave = this.#wave;
+    if (this.#rafId || this.store !== store || this.#view !== view || !wave || wave.lod !== view.lod || wave.t !== t ||
+      this.t !== t || wave.controller.signal.aborted || wave.capacityView !== null) return false;
+    // Missing entries can be historical evictions. Raw chunk size proves non-admission only outside compact mode.
+    if (store.maxCacheBytes !== 0 && (store.compactCacheEnabled || store.maxCacheBytes >= store.level(view.lod).chunkBytes)) return false;
+    const cells = [];
+    for (const key of view.cells) {
+      const phase = wave.cells.get(key)?.phase;
+      const [row, col] = key.split('/').map(Number);
+      if ((phase !== 'ready' && phase !== 'recovered') || store.hasCachedRaw(view.lod, row, col, t) ||
+        this.renderer.isResident(chunkKey(view.lod, row, col, t))) return false;
+      cells.push({ key, row, col });
+    }
+    if (cells.length === 0) return false;
+    this.#cacheUnavailable(view, store, wave, cells, t);
+    return true;
+  }
+
+  /** All current reads finished, but a cell could not survive until upload. Settle before notifying any reentrant hook. */
+  #cacheUnavailable(view, store, wave, cells, t) {
+    const timing = this.#viewTiming;
+    const current = () => this.store === store && this.#view === view && this.#wave === wave && this.t === t &&
+      this.#viewTiming === timing && this.#rafId === 0;
+    if (!current()) return;
+    const outgoing = [wave.controller, ...this.#retiringPumps.splice(0)];
+    this.#cancelContrast();
+    wave.capacityView = timing;
+    this.#frameOutcome = 'unavailable';
+    this.#dirty = true;
+    this.#setLoading(false);
+    this.#setProgress(0);
+    this.#updateFrameDate(cells.map(({ row, col }) => [row, col]));
+    this.#firstFrameUnavailable?.();
+    const status = { ...this.status, error: { code: 'cache_capacity', toast: true } };
+    for (const resolve of this.#settledWaiters.splice(0)) resolve(status);
+    // Only outgoing work is aborted, after every state write. A new view replaces this terminal wave.
+    queueMicrotask(() => { for (const controller of outgoing) controller.abort(); });
+    const title = 'View cannot be held in memory';
+    const message = 'Increase the viewer cache budget, zoom in, or use a store with smaller chunks, then reopen it.';
+    this.#publishErrorNotice(title, message, { toast: true, code: 'cache_capacity' });
+    if (current()) this.#hook('error', { code: 'cache_capacity', title, message });
   }
 
   /** Eviction order for decoded chunks and texture slots: outside the view first, then by scrub cost from t. */
@@ -2292,8 +2379,11 @@ class Viewer {
    */
   #requestCells(lod, missing, t) {
     let wave = this.#wave;
-    const previous = wave && (wave.lod !== lod || wave.t !== t) ? wave : null;
-    if (!wave || previous) wave = { lod, t, controller: new AbortController(), cells: new Set(), failures: new Map() };
+    const previous = wave && (wave.lod !== lod || wave.t !== t ||
+      (wave.capacityView !== null && wave.capacityView !== this.#viewTiming)) ? wave : null;
+    // Each cell retains its ordered read phase and refill count after eviction; capacityView scopes a terminal memory failure.
+    if (!wave || previous) wave = { lod, t, controller: new AbortController(), cells: new Map(), failures: new Map(), capacityView: null };
+    if (wave.capacityView !== null) return;
     const wanted = missing.filter(([row, col]) => !wave.cells.has(`${row}/${col}`));
     this.#wave = wave;
     if (this.#retiringPumps.length) {
@@ -2301,7 +2391,7 @@ class Viewer {
       for (const [row, col] of missing) this.store.retainCell(lod, row, col, t, wave.controller.signal);
     }
     if (wanted.length > 0) {
-      for (const [row, col] of wanted) wave.cells.add(`${row}/${col}`);
+      for (const [row, col] of wanted) wave.cells.set(`${row}/${col}`, { phase: 'pending', refills: 0 });
       this.#emit({ type: 'load-start', t, cells: wanted.length });
       this.#setProgress(0.02);
       this.#loadWanted(wave, wanted);
@@ -2425,6 +2515,10 @@ class Viewer {
       Promise.all([this.store.ensureRaw(lod, row, col, t, { signal }), this.#maskRead(lod, row, col, t, signal)]).then(
         () => {
           if (signal.aborted) return;
+          const key = `${row}/${col}`;
+          // pending: original read; ready: success; recovering: reread; recovered: reread awaiting GPU; failed: read rejected.
+          const entry = wave.cells.get(key);
+          entry.phase = entry.phase === 'recovering' ? 'recovered' : 'ready';
           this.#setProgress((++done / wanted.length) * 0.98);
           this.#emit({ type: 'cell-ready', t, row, col });
           this.#render({ force: false });
@@ -2432,7 +2526,7 @@ class Viewer {
           this.#gpuFill.schedule();
         },
         (error) => {
-          if (error.name === 'AbortError') return;
+          if (signal.aborted || error.name === 'AbortError') return;
           this.#chunkFailed(wave, { lod, row, col, t }, error);
         },
       );
@@ -2441,6 +2535,7 @@ class Viewer {
 
   /** Whether every cell of `missing` has failed for good in the current wave: none is asked for again until the view moves to another level or timestep. */
   #failedForGood(missing) {
+    if (this.#wave?.capacityView !== null && this.#wave?.capacityView === this.#viewTiming) return true;
     const failures = this.#wave?.failures;
     return failures !== undefined && missing.length > 0 && missing.every(([row, col]) => failures.get(`${row}/${col}`) > MAX_CELL_RETRIES);
   }
@@ -2452,6 +2547,7 @@ class Viewer {
    */
   #chunkFailed(wave, { lod, row, col, t }, error) {
     const cell = `${row}/${col}`;
+    wave.cells.get(cell).phase = 'failed';
     const failures = (wave.failures.get(cell) ?? 0) + 1;
     wave.failures.set(cell, failures);
     console.error(`chunk load failed (lod ${lod}, row ${row}, col ${col}, timestep ${t}, failure ${failures}):`, redactText(error));
@@ -3222,14 +3318,19 @@ class Viewer {
   }
 
   /**
-   * A toast is a non-blocking notice that fades on its own; otherwise the box stays until the next load. This and
-   * #hideError are the only writers of the notice (#notice) and of the overlay's classes. `hostMessage` is the message
+   * A toast is a non-blocking notice that fades on its own; otherwise the box stays until the next load. #publishErrorNotice
+   * and #hideError are the only writers of the notice and overlay. `hostMessage` is the message
    * the `error` hook gives the host page when it must say more than the box (the box is the same as `message` otherwise).
    */
   #showError(title, message, { toast = false, code = 'error', hostMessage = message } = {}) {
     const generation = this.#storeGeneration;
     this.#hook('error', { code, title, message: hostMessage });
     if (generation !== this.#storeGeneration) return;
+    this.#publishErrorNotice(title, message, { toast, code });
+  }
+
+  /** Publish a notice without notifying the error hook; terminal callers finish their state first. */
+  #publishErrorNotice(title, message, { toast, code }) {
     clearTimeout(this.#toastTimer);
     $('error-title').textContent = title;
     $('error-message').textContent = message;
