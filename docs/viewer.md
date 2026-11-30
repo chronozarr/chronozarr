@@ -1,6 +1,6 @@
 # Explore the viewer
 
-**Package version — 0.5.2.** This guide describes the viewer included in the npm package and built from the same source for chronozarr.org. See [self-host the viewer](viewer-distribution.md) to copy it to your own host.
+**Package version — 0.5.3.** This guide describes the viewer included in the npm package and built from the same source for chronozarr.org. See [self-host the viewer](viewer-distribution.md) to copy it to your own host.
 
 [The live demo](https://chronozarr.org/demo/) loads 117 monthly Sentinel-2 composites of the Ucayali River in Peru, November 2015 to February 2026, from a public storage bucket. Package publication and deployment of the hosted viewer are separate steps. Installing the Python package does not update the hosted demo.
 
@@ -104,25 +104,27 @@ A browser script can read the viewer's state to decide when to act. This works f
 | Field | Values | Meaning |
 |---|---|---|
 | `store` | `none`, `opening`, `open`, `failed` | `none`: no store is open and none is being opened, as on a page that was given no store. `opening`: a store is being read. `open`: a store is open. `failed`: the last open failed and no store is open. |
-| `frame` | `none`, `loading`, `preview`, `settled`, `unavailable` | The outcome of the last render of the view. `none`: no store is open. `loading`: the frame asked for is not on the canvas, which shows a coarser frame, another timestep or nothing yet. `preview`: a coarser frame of the timestep asked for is on the canvas, as during a fast scrub. `settled`: the frame asked for is on the canvas at the level the view settles on. `unavailable`: the frame cannot be had, because every chunk it misses failed for good. In the status, `frame` also reads `loading` from the moment a change of view queues a render until that render has run. |
+| `frame` | `none`, `loading`, `preview`, `settled`, `unavailable` | The outcome of the last render of the view. `none`: no store is open. `loading`: the frame or its contrast is still loading. The canvas may show a coarser frame, another timestep or nothing yet. `preview`: a coarser frame of the timestep asked for is on the canvas, as during a fast scrub. `settled`: the frame asked for is on the canvas at the level the view settles on. `unavailable`: the frame exceeds GPU capacity, its reader cache cannot retain a needed chunk, its missing chunks have failed, or its contrast cannot be measured. In the status, `frame` also reads `loading` while a change of view has a render queued. |
 | `playback` | `paused`, `starting`, `playing`, `rebuffering` | `paused`: playback is stopped, or no store is open. `starting`: playback was asked for and the viewer loads the frames of the first step. `playing`: the timestep advances at the playback speed. `rebuffering`: playback ran out of frames and waits for them. |
 | `exporting` | `true`, `false` | `true` while an export to MP4, WebM or GIF runs. |
 | `t` | integer | The timestep asked for. |
 | `shownT` | integer or `null` | The timestep of the frame on the canvas. `null` before the first frame. |
 | `level` | integer or `null` | The pyramid level of the frame on the canvas. Level 0 is full resolution. `null` before the first frame. |
-| `error` | `null` or `{code, toast}` | The notice on screen, `null` when there is none. `code` is `store_open_failed`, `no_store`, `chunk_load_failed` or `playback_failed`, as in the [error codes of the embedding guide](embedding.md#chronozarrerror). `toast` is `true` for a notice that fades by itself and `false` for the error box that stays until the next open. |
+| `error` | `null` or `{code, toast}` | The notice on screen, `null` when there is none. `code` is `store_open_failed`, `no_store`, `chunk_load_failed`, `gpu_capacity`, `cache_capacity`, `contrast_unavailable` or `playback_failed`. See the [error codes of the embedding guide](embedding.md#chronozarrerror). `toast` is `true` for a notice that fades by itself and `false` for the error box that stays until the next open. |
 
 ### Waiting for the viewer
 
-`await window.chronozarr.viewer.whenSettled()` resolves with the status once nothing is pending: no store is opening, and `frame` is `settled`, `unavailable` or `none`. It resolves on the next microtask when that holds already.
+`await window.chronozarr.viewer.whenSettled()` resolves with the status once nothing is pending. No store is opening, and `frame` is `settled`, `unavailable` or `none`. Automatic contrast has finished or failed. The promise resolves on the next microtask when that holds already.
 
 - A change of view made before the call is waited for, including a change of timestep, zoom, centre or product.
 - A `preview` frame is not settled. The wait ends when the scrub ends and the frame at the final level is on the canvas.
-- When the frame cannot be had, it resolves with `frame: 'unavailable'` after the viewer has given up on the chunks, and `error` holds the `chunk_load_failed` notice.
+- When the frame cannot be had, it resolves with `frame: 'unavailable'`. The notice names the cause: `chunk_load_failed`, `gpu_capacity`, `cache_capacity` or `contrast_unavailable`.
 - When an open fails, it resolves with `store: 'failed'`, `frame: 'none'` and `error.code` `store_open_failed`. A `?store=` value that cannot be read as an address resolves with `store: 'none'` and the same error code.
 - It does not wait for playback to stop, for an export to end or for a notice to fade. Read `playback`, `exporting` and `error` in the status it returns.
 
-Before the page starts to open a store, the viewer has `store: 'none'` and `frame: 'none'`, which counts as settled, and `whenSettled()` resolves at once. A script that loads a page with `?store=` first waits for `window.chronozarr.ready`. It exists once the page has started to open the store, and its promise resolves with the result of the open. `firstPaintMs` in that result is a number when the first complete frame is drawn, and `null` when every cell of that frame failed for good. The promise resolves with nothing (`undefined`) when the open failed, and with `null` when a newer open replaced it.
+Pass `{ signal: controller.signal }` to cancel the wait. Cancellation rejects with `AbortError` and leaves the viewer running.
+
+Before the page starts to open a store, the viewer has `store: 'none'` and `frame: 'none'`, which counts as settled, and `whenSettled()` resolves at once. A script that loads a page with `?store=` first waits for `window.chronozarr.ready`. It exists once the page has started to open the store, and its promise resolves with the result of the open. `firstPaintMs` in that result is a number when the first complete frame is drawn. It is `null` when that frame cannot be drawn. The promise resolves with nothing (`undefined`) when the open failed, and with `null` when a newer open replaced it.
 
 ### Attributes of the page
 

@@ -41,6 +41,7 @@ const sources = {
   'docs/how-it-works.md': { route: 'how-it-works', description: 'How a chronozarr store is laid out, how the browser reads it, and how to read it without chronozarr.' },
   'docs/performance.md': { route: 'performance', description: 'Measured viewer speed, value correctness, Sentinel-2 ingest speed and memory, with methods, hardware and limits.' },
   'docs/evidence.md': { route: 'reference/evidence', title: 'Measurement log', description: 'Dated measurements, tested reader versions and observations behind the chronozarr documentation.' },
+  'docs/release-0.5.3.md': { route: 'reference/release-0.5.3', description: 'chronozarr 0.5.3: per-band raster masks, local TIFF metadata, reliable append publication and UTC export selection.' },
   'docs/release-0.5.2.md': { route: 'reference/release-0.5.2', description: 'chronozarr 0.5.2: clean preview shutdown, viewer safeguards, coordinate copying, Icechunk selections and the Tile-Ripper bridge.' },
   'docs/release-0.5.1.md': { route: 'reference/release-0.5.1', description: 'chronozarr 0.5.1: conversion, coordinate systems, viewer distribution, sixteen review repairs and store compatibility.' },
   'docs/release-0.5.1-review.md': { route: 'reference/release-0.5.1-review', description: 'The 0.5.1 documentation and examples review: coverage, corrected findings, validation and limits.' },
@@ -76,7 +77,7 @@ const llmsSections = [
   ]],
   ['Reference', [
     'docs/cli.md', 'docs/python.md', 'js/README.md', 'js/maplibre/README.md', 'spec/CHRONOZARR.md', 'docs/how-it-works.md',
-    'docs/performance.md', 'docs/troubleshooting.md', 'docs/release-0.5.2.md', 'docs/release-0.5.1.md',
+    'docs/performance.md', 'docs/troubleshooting.md', 'docs/release-0.5.3.md', 'docs/release-0.5.2.md', 'docs/release-0.5.1.md',
   ]],
   ['Optional', ['docs/evidence.md', 'docs/format-comparison.md']],
 ];

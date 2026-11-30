@@ -329,6 +329,100 @@ def test_share_stops_the_server_when_cloudflared_exits_during_startup(store, mon
     assert not view_module._servers
 
 
+_QUICK_TUNNEL_RATE_LIMIT = (
+    "INF Thank you for trying Cloudflare Tunnel. These quick tunnels have no uptime guarantee.\n"
+    "INF Requesting new quick Tunnel on trycloudflare.com...\n"
+    "ERR Failed to request quick Tunnel: quick tunnel provisioning failed with status 429: "
+    "[10000] Tunnelstore request failed\n"
+)
+
+
+def test_quick_tunnel_provisioning_rate_limit_gives_actionable_recovery():
+    process = FakeProcess(output="", exited=True)
+    process.returncode = 1
+    logs = share_module._TunnelLogs()
+    for line in _QUICK_TUNNEL_RATE_LIMIT.splitlines():
+        logs.add(line)
+    tunnel = share_module._Tunnel(cast("subprocess.Popen[str]", process), logs)
+
+    with pytest.raises(OSError) as raised:
+        share_module._tunnel_url(tunnel)
+
+    message = str(raised.value)
+    assert "HTTP 429" in message and "Cloudflare" in message
+    assert "later" in message
+    assert "chronozarr preview STORE" in message
+    assert "chronozarr publish" in message
+    assert "exit 1" in message and "Tunnelstore request failed" in message
+    assert logs.url() is None
+
+
+def test_cli_quick_tunnel_rate_limit_fails_once_and_cleans_up(store, monkeypatch):
+    process = FakeProcess(output="", exited=True)
+    process.returncode = 1
+    starts, closes = [], []
+    monkeypatch.setattr(share_module.shutil, "which", lambda _: "/mock/cloudflared")
+
+    def start(executable, port):
+        starts.append((executable, port))
+        logs = share_module._TunnelLogs()
+        for line in _QUICK_TUNNEL_RATE_LIMIT.splitlines():
+            logs.add(line)
+        tunnel = share_module._Tunnel(cast("subprocess.Popen[str]", process), logs)
+        close = tunnel.close
+
+        def closed():
+            closes.append(process.poll())
+            close()
+
+        monkeypatch.setattr(tunnel, "close", closed)
+        return tunnel
+
+    monkeypatch.setattr(share_module, "_start_tunnel", start)
+    monkeypatch.setattr(
+        share_module,
+        "_wait_for_public_store",
+        lambda *args, **kwargs: pytest.fail("a failed tunnel must not make public requests"),
+    )
+    monkeypatch.setattr(
+        share_module.webbrowser, "open", lambda *args: pytest.fail("no public viewer is available")
+    )
+
+    result = CliRunner().invoke(main, ["share", str(store), "--no-open"], catch_exceptions=False)
+
+    assert result.exit_code == 1
+    assert "HTTP 429" in result.output and "later" in result.output
+    assert "chronozarr preview STORE" in result.output
+    assert "chronozarr publish" in result.output
+    assert "open:" not in result.output and "CORS verified" not in result.output
+    assert len(starts) == 1 and closes == [1]
+    assert process.poll() == 1
+    assert not view_module._servers and not view_module._accesses
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "quick tunnel provisioning failed with status 503: temporarily unavailable",
+        "connection failed while resolving api.trycloudflare.com",
+        "HTTP 429 while forwarding a data request",
+    ],
+)
+def test_other_tunnel_startup_failures_keep_their_generic_diagnostic(line):
+    process = FakeProcess(output="", exited=True)
+    process.returncode = 1
+    logs = share_module._TunnelLogs()
+    logs.add(line)
+    tunnel = share_module._Tunnel(cast("subprocess.Popen[str]", process), logs)
+
+    with pytest.raises(OSError) as raised:
+        share_module._tunnel_url(tunnel)
+
+    assert str(raised.value) == (
+        f"cloudflared exited before creating a tunnel (exit 1). Output: {line}"
+    )
+
+
 def test_share_stops_the_server_when_an_active_tunnel_exits(store, monkeypatch):
     process = FakeProcess()
     _ready_share(monkeypatch, process)

@@ -1,6 +1,6 @@
 # Convert your data
 
-**Package version — 0.5.2.** Follow the [installation guide](quickstart.md#1-install) before using this reference. The [release notes](release-0.5.2.md) describe compatibility and changes since 0.5.1.
+**Package version — 0.5.3.** Follow the [installation guide](quickstart.md#1-install) before using this reference. The [release notes](release-0.5.3.md) describe compatibility and changes since 0.5.2.
 
 `chronozarr convert SOURCE OUT` writes a store from rasters that you already have. It reads one timestep at a time and encodes a few 512 by 512 cells at once, so the whole series need not fit in memory. Since 0.4.1, encoding memory stays nearly flat as the number of timesteps grows; in 0.4.0 it grew with them ([memory measurements](performance.md#encoder-time-slabs)).
 
@@ -63,6 +63,7 @@ scenes/readme_copy.tif
 Files on another grid fail with a suggestion to pass `--resampling`, which warps them to the grid of the first file.
 When conversion warps any timestep, the store carries a validity mask. The resampling kernel uses valid source pixels, and the mask keeps a valid result even if it equals the source nodata value.
 Keep local GeoTIFF `.msk` sidecars beside their rasters. For hosted GeoTIFFs, put the mask inside the file.
+Explicit per-band masks are combined into the store's shared mask: every selected data band must be valid. When bands represent dates, each date uses only its selected bands' masks. Local TIFF `.aux.xml` metadata is read independently of mask-sidecar presence.
 
 The store takes each band's description (its name), scale, offset and units from the files. A Sentinel-2 file with a scale of 0.0001 gives reflectance. These attributes must be identical in every file unless you override them. `--scale 0.0001` and `--offset 0` replace the scale and offset for every band. The files need not agree on an attribute that you override.
 
@@ -255,6 +256,8 @@ A CSV manifest has the columns `uri` and `datetime`, and an optional `bands` col
 
 Resume checks the filesystem identity and timestamps of local rasters, their sidecars, and each local NetCDF file. If a local input changed, or the original run predates these checks, keep the old staging for inspection and start with a fresh `--work-dir`. On Windows, use a fresh work directory after an in-place edit that preserves the file's size and modification time. For hosted inputs, keep the objects at each URI unchanged across runs and use a fresh work directory when they change.
 
+When upgrading to 0.5.3, restart masked raster conversions with a fresh `--work-dir`. Older staged masks are refused because their per-band validity may have been discarded. A store already converted with missing source masks must be converted again from the original rasters; validation cannot reconstruct that validity.
+
 ## From NetCDF or Zarr
 
 ```bash
@@ -262,7 +265,7 @@ chronozarr convert model.nc my_store --variable tas
 chronozarr convert data.zarr my_store --variable ndvi --crs EPSG:32618
 ```
 
-Reading a NetCDF4 file needs the `netcdf` extra, which adds h5netcdf, h5py and cftime. Install it in the environment that runs the command. For the standalone tool, run `uv tool install --python 3.13 --force 'chronozarr[geo,netcdf]==0.5.2'`. For a Python project, run `uv add 'chronozarr[geo,netcdf]==0.5.2'`. Without it, `convert` stops with `reading a NetCDF4 file needs h5netcdf and h5py`.
+Reading a NetCDF4 file needs the `netcdf` extra, which adds h5netcdf, h5py and cftime. Install it in the environment that runs the command. For the standalone tool, run `uv tool install --python 3.13 --force 'chronozarr[geo,netcdf]==0.5.3'`. For a Python project, run `uv add 'chronozarr[geo,netcdf]==0.5.3'`. Without it, `convert` stops with `reading a NetCDF4 file needs h5netcdf and h5py`.
 
 A Zarr store needs no NetCDF reader. A classic NetCDF3 file starts with the bytes `CDF` and needs `scipy`. Add `--with scipy` to the tool installation, or add scipy to your analysis environment.
 
@@ -345,7 +348,7 @@ A date that Gregorian does not have, such as 30 February on a `360_day` calendar
 
 The store records what was done in its provenance: the source calendar, the option, the change in spacing and the dates that moved. `chronozarr info STORE` prints it as `notes:`, and `chronozarr stac` copies it into the STAC item. In Python it is `chronozarr.open_store("STORE").attrs.provenance["notes"]`. A `provenance=` that you pass to `chronozarr.convert` keeps its fields and gets the note added to its `notes`.
 
-These calendars need cftime. The `netcdf` extra installs it with the NetCDF reader; `cftime` is also an extra of its own for Zarr inputs. Install `chronozarr[geo,cftime]==0.5.2` in the environment that runs the conversion. Without cftime, `convert` stops with `the time coordinate 'time' uses the 360_day calendar, which needs cftime`. This workflow requires package 0.5.1 or newer; package 0.4.1 has no `cftime` extra or calendar-mapping option.
+These calendars need cftime. The `netcdf` extra installs it with the NetCDF reader; `cftime` is also an extra of its own for Zarr inputs. Install `chronozarr[geo,cftime]==0.5.3` in the environment that runs the conversion. Without cftime, `convert` stops with `the time coordinate 'time' uses the 360_day calendar, which needs cftime`. This workflow requires package 0.5.1 or newer; package 0.4.1 has no `cftime` extra or calendar-mapping option.
 
 `chronozarr encode` takes the same option for a file with dimensions `(time, band, y, x)`. `chronozarr append` does not convert calendars, because it cannot record the conversion in the store you append to; convert the whole series instead. The option has no effect on a Gregorian time axis. In Python, `convert` has `calendar_to_gregorian="date"`. `chronozarr.encode` of a `DataArray` whose time coordinate holds cftime dates stops and says so; map the dates yourself, for example with `da.convert_calendar("proleptic_gregorian", align_on="date")`, which drops a date that Gregorian lacks, and describe that in `provenance=`.
 

@@ -149,6 +149,7 @@ export default defineConfig({
       { text: 'How it works', link: '/how-it-works' },
       { text: 'Performance and evidence', link: '/performance' },
       { text: 'Measurement log', link: '/reference/evidence' },
+      { text: '0.5.3 release notes', link: '/reference/release-0.5.3' },
       { text: '0.5.2 release notes', link: '/reference/release-0.5.2' },
       { text: '0.5.1 release notes', link: '/reference/release-0.5.1' },
       { text: 'Troubleshooting', link: '/troubleshooting' },

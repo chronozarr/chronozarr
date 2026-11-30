@@ -9,7 +9,7 @@ Use Python 3.12 or newer and install chronozarr with the `geo` and `icechunk` ex
 Icechunk conversion is included in 0.5.2 and is not available in 0.5.1:
 
 ```bash
-uv tool install --python 3.13 'chronozarr[geo,icechunk]==0.5.2'
+uv tool install --python 3.13 'chronozarr[geo,icechunk]==0.5.3'
 ```
 
 ## One materialized GFS selection

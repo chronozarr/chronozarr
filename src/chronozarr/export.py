@@ -44,6 +44,11 @@ _COG_BLOCK_SIZE = 512
 def _timestamp_key(iso: str, precision: int) -> str:
     """Comparable UTC timestamp with a common fractional precision and no terminal Z."""
     clock, _, fraction = iso.replace(" ", "T").removesuffix("Z").partition(".")
+    date, separator, time = clock.partition("T")
+    if separator:
+        # ISO instants may omit minutes or seconds; those fields are zero, rather
+        # than a prefix of every instant in the written hour or minute.
+        clock = f"{date}T{time}{':00' * (2 - time.count(':'))}"
     return f"{clock}.{fraction.ljust(precision, '0')}" if precision else clock
 
 

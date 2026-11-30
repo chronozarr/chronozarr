@@ -373,7 +373,7 @@ def _commit_metadata(
 
 
 def _snapshot(path: Path) -> dict[str, tuple[int, int]]:
-    """(size, mtime_ns) of every file under `path`, by relative path."""
+    """(size, mtime_ns) of every file; equal entries do not prove equal contents."""
     entries = {}
     for root, _, files in os.walk(path):
         for name in files:
@@ -381,6 +381,15 @@ def _snapshot(path: Path) -> dict[str, tuple[int, int]]:
             stat = full.stat()
             entries[str(full.relative_to(path))] = (stat.st_size, stat.st_mtime_ns)
     return entries
+
+
+def _same_file_bytes(left: Path, right: Path) -> bool:
+    """Compare objects without trusting timestamp precision or retaining whole shards."""
+    with left.open("rb") as original, right.open("rb") as working:
+        while block := original.read(1024 * 1024):
+            if block != working.read(len(block)):
+                return False
+        return working.read(1) == b""
 
 
 def _append_in_place(
@@ -576,7 +585,13 @@ def _append_working_copy(
         if problems:
             raise SchemaError("append validation failed: " + "; ".join(problems))
         before, after = _snapshot(original), _snapshot(working)
-        changed = [key for key in after if before.get(key) != after[key]]
+        # copy2 preserves timestamps; a same-size rewrite can retain one on a coarse filesystem.
+        # Compare tied pairs' bytes, including binary shards and coordinates, before skipping them.
+        changed = [
+            key
+            for key in after
+            if before.get(key) != after[key] or not _same_file_bytes(original / key, working / key)
+        ]
 
         def order(key: str) -> tuple[int, str]:
             if key == "zarr.json":
@@ -593,6 +608,11 @@ def _append_working_copy(
             temporary = destination.with_name(destination.name + ".append-part")
             shutil.copy2(working / key, temporary)
             temporary.replace(destination)
-        return report
+        # In-place stat snapshots can miss timestamp ties; report the objects actually published.
+        return replace(
+            report,
+            objects_written=len(changed),
+            bytes_written=sum(after[key][0] for key in changed),
+        )
     finally:
         shutil.rmtree(working)

@@ -1,6 +1,6 @@
 # Self-host the viewer
 
-**Package version — 0.5.2.** The npm package contains the production viewer bundle. You can copy that bundle with `chronozarr-viewer`, or build the same viewer from a [source checkout](development.md).
+**Package version — 0.5.3.** The npm package contains the production viewer bundle. You can copy that bundle with `chronozarr-viewer`, or build the same viewer from a [source checkout](development.md).
 
 The viewer folder contains the page, scripts for the viewer and decode worker, codecs and licenses. Node.js copies these files once. Your host serves them as static files, and the viewer runs in the browser.
 
@@ -9,7 +9,7 @@ The viewer folder contains the page, scripts for the viewer and decode worker, c
 1. Install the npm package in a JavaScript project:
 
    ```sh
-   npm install chronozarr@0.5.2
+   npm install chronozarr@0.5.3
    ```
 
 2. Copy the viewer into a new folder, `published/`.

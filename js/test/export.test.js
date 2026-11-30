@@ -180,7 +180,7 @@ function fakeRecorderEnvironment({ onStop }) {
     store: { url: 'http://localhost/stores/a/b', times: [0, 1, 2] },
     timeLabel: (t) => `t${t}`,
     pause() {},
-    createExportSession: () => session,
+    prepareExportSession: async () => session,
   };
   return { FakeMediaRecorder, viewer, session, calls };
 }

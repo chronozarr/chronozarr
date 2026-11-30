@@ -30,12 +30,29 @@ const SPEC = {
 };
 
 /** Write the store, open it in the viewer and reopen it with a cache that holds one chunk. */
-async function openWithOneChunk({ page, servers, stores }) {
+async function openWithOneChunk({ page, servers, stores }, { holdPrefetch = false } = {}) {
   const dir = path.join(stores.dir, 'inspect-eviction');
   if (!existsSync(dir)) await writeTree(dir, buildSyntheticStore(SPEC).files);
   const url = `${servers.dataUrl}/inspect-eviction/`;
   await openViewer(page, servers, url);
-  await page.evaluate(({ url, maxCacheBytes }) => window.chronozarr.viewer.loadStore(url, { maxCacheBytes }), { url, maxCacheBytes: CHUNK_BYTES + 4096 });
+  if (holdPrefetch) {
+    // Drain the old store before clearing the request log: a new hold cannot stop its requests already on the wire.
+    const warmed = await page.evaluate(async () => {
+      const { viewer } = window.chronozarr;
+      await viewer.prefetchNow();
+      return viewer.store.times.flatMap((_, t) => viewer.store.hasCachedRaw(0, 0, 0, t) ? [t] : []);
+    });
+    expect(warmed, 'every old-store timestep finished before the fresh store opens').toEqual([0, 1, 2, 3]);
+  }
+  await page.evaluate(({ url, maxCacheBytes, holdPrefetch }) => {
+    const options = { maxCacheBytes };
+    if (holdPrefetch) options.startTime = (store) => {
+      // Acquire before first paint can start prefetch; chart readPixels still runs under this demand hold.
+      window.releaseChartDemand = store.holdDemand();
+      return 0;
+    };
+    return window.chronozarr.viewer.loadStore(url, options);
+  }, { url, maxCacheBytes: CHUNK_BYTES + 4096, holdPrefetch });
 }
 
 const expectedValue = () => `${formatValue(defaultValues('uint8')(0, 0, 40, 50, 0))} m`;
@@ -76,19 +93,26 @@ test('the chart fetches each cold timestep once when the cache keeps the display
     requested.push(Number(/\/data\/c\/(\d+)\//.exec(route.request().url())[1]));
     await route.continue().catch(() => {});
   });
-  await openWithOneChunk({ page, servers, stores });
-  const cached = () => page.evaluate(() => {
-    const { store } = window.chronozarr.viewer;
-    return store.times.flatMap((_, t) => store.hasCachedRaw(0, 0, 0, t) ? [t] : []);
-  });
-  await page.evaluate((chunkBytes) => window.chronozarr.viewer.store.setBudgets({ totalBytes: chunkBytes, decodedBytes: chunkBytes, compressedBytes: 0 }), CHUNK_BYTES);
-  expect(await cached()).toEqual([0]);
-  requested.length = 0;
+  try {
+    await openWithOneChunk({ page, servers, stores }, { holdPrefetch: true });
+    const cached = () => page.evaluate(() => {
+      const { store } = window.chronozarr.viewer;
+      return store.times.flatMap((_, t) => store.hasCachedRaw(0, 0, 0, t) ? [t] : []);
+    });
+    await page.evaluate((chunkBytes) => window.chronozarr.viewer.store.setBudgets({ totalBytes: chunkBytes, decodedBytes: chunkBytes, compressedBytes: 0 }), CHUNK_BYTES);
+    expect(await cached()).toEqual([0]);
+    requested.length = 0;
 
-  await clickStorePixel(page, 50, 40);
-  await expect(page.locator('#sidebar-content')).toContainText('50, 40');
-  expect((await readSidebar(page)).Value, 'the pixel the click read').toEqual([['depth', expectedValue()]]);
-  await expect(page.locator('#chart-status'), 'every timestep charted, none failed').toHaveText(/^4 of 4 timesteps( · \d+ gap-filled)? · click to jump$/);
-  expect(requested.sort((a, b) => a - b)).toEqual([1, 2, 3]);
-  expect(await cached(), 'cold chart chunks did not evict the displayed chunk').toEqual([0]);
+    await clickStorePixel(page, 50, 40);
+    await expect(page.locator('#sidebar-content')).toContainText('50, 40');
+    expect((await readSidebar(page)).Value, 'the pixel the click read').toEqual([['depth', expectedValue()]]);
+    await expect(page.locator('#chart-status'), 'every timestep charted, none failed').toHaveText(/^4 of 4 timesteps( · \d+ gap-filled)? · click to jump$/);
+    expect(requested.sort((a, b) => a - b)).toEqual([1, 2, 3]);
+    expect(await cached(), 'cold chart chunks did not evict the displayed chunk').toEqual([0]);
+  } finally {
+    await page.evaluate(() => {
+      window.releaseChartDemand?.();
+      delete window.releaseChartDemand;
+    });
+  }
 });

@@ -13,13 +13,13 @@ uv init --bare --python 3.13
 Then install the library in that project:
 
 ```bash
-uv add 'chronozarr==0.5.2'
+uv add 'chronozarr==0.5.3'
 ```
 
 Use `uv run python` to start Python in that folder. Use `uv run python your_script.py` to run a script. The `"my_store"` paths below are relative to that folder. Use the store's actual path if it is elsewhere. To use an existing Python 3.11+ environment instead:
 
 ```bash
-python -m pip install 'chronozarr==0.5.2'
+python -m pip install 'chronozarr==0.5.3'
 ```
 
 A notebook must use the environment where you installed the package as its kernel.
