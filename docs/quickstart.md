@@ -1,6 +1,10 @@
 # Quickstart
 
-Convert a raster time series and see it play in your browser. The sample uses a year of Sentinel-2 images of the Ucayali River in Peru.
+Start with a raster time series you’ve already prepared: a folder of dated GeoTIFFs or a Zarr dataset. Choose and process the imagery with your usual tools, then use chronozarr to turn it into an interactive map you can play, inspect and share.
+
+**Your prepared data → Convert → Preview → Share**
+
+The sample uses a year of Sentinel-2 images of the Ucayali River in Peru.
 
 ## Choose your input
 

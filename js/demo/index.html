@@ -1059,11 +1059,12 @@
   <button id="auto-exposure" class="export-btn" type="button" aria-pressed="false" title="Continuously fit the color range to visible data (2–98%)" hidden>Auto exposure</button>
   <button id="copy-link" class="export-btn" type="button" disabled>Copy link</button>
   <span id="copy-link-status" class="copy-link-status" role="status" aria-live="polite"></span>
-  <a class="docs-link" href="https://chronozarr.org/quickstart" target="_blank" rel="noopener">Docs</a>
+  <a class="docs-link" href="https://chronozarr.org/quickstart" target="_blank" rel="noopener">Use your own data</a>
   <form id="open-store" class="open-store" novalidate>
     <label for="open-store-url">Open store URL</label>
     <input id="open-store-url" type="text" inputmode="url" enterkeyhint="go" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="https://host/path/to/store">
     <button type="submit" class="export-btn">Open</button>
+    <p class="open-store-message">These demos use prepared example datasets. Follow the quickstart to convert your own GeoTIFFs or Zarr data and open the result in this viewer.</p>
     <p id="open-store-status" class="open-store-message" role="status" hidden></p>
     <p id="open-store-error" class="open-store-message open-store-error" role="alert" hidden></p>
   </form>
