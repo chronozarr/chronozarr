@@ -1332,7 +1332,7 @@ export class ChronoStore {
       entry.priority.value = 0;
       const index = this.#shardIndexes.get(entry.indexKey);
       if (index) index.priority.value = 0;
-      if (entry.priority.indexPriorities) for (const priority of entry.priority.indexPriorities) priority.value = 0;
+      if (entry.priority.sharedPriorities) for (const priority of entry.priority.sharedPriorities) priority.value = 0;
       this.#limiter.reprioritize();
       this.#decoder.reprioritize?.();
       // The request is not a speculative one any more: a slot is free.
@@ -1399,8 +1399,8 @@ export class ChronoStore {
         this.#uncount(entry);
       });
     this.#inflight.set(key, entry);
-    // A new visible cell may join a generic index already queued by another cell at background priority.
-    if (!background && entry.priority.indexPriorities) this.#limiter.reprioritize();
+    // A new visible cell may join a physical read already queued by another cell at background priority.
+    if (!background && entry.priority.sharedPriorities) this.#limiter.reprioritize();
     return entry;
   }
 
@@ -1478,7 +1478,7 @@ export class ChronoStore {
     if (assembled) {
       data = assembled.data;
       entry.fetchedBytes = assembled.wireBytes;
-      if (kind === 'data') this.#noteCompression(lod, assembled.wireBytes / size);
+      if (kind === 'data') this.#noteCompression(lod, assembled.estimatedWireBytes / size);
       if (entry.background) this.#counters.cache.speculativeBytes += assembled.wireBytes;
     } else if (bytes === undefined) {
       data = new TypedArray(size / DTYPES[storage.dtype].bytes).fill(storage.fillValue);

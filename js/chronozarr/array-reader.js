@@ -20,11 +20,12 @@ export function createArrayReader(storage, path, readable, closeSignal) {
     fillValue: storage.fillValue,
   }, defaultCodecLoader);
   const indexes = new Map();
+  const unsharded = new Map();
+  const chunkElements = product(storage.innerShape);
   const rank = storage.shape.length;
   const indexShape = storage.sharded ? storage.shardShape.map((n, i) => n / storage.innerShape[i]) : null;
   const nIndex = indexShape && product(indexShape);
   async function chunkBytes(coords, signal, priority, mutableIndexes) {
-    if (!storage.sharded) return readable.get(`${path}/${storage.keyOf(coords)}`, { signal, priority });
     const shardCoords = coords.map((n, i) => Math.floor(n / indexShape[i]));
     const key = `${path}/${storage.keyOf(shardCoords)}`;
     // A partial trailing shard can be replaced by append. Without object version metadata, only its
@@ -42,20 +43,75 @@ export function createArrayReader(storage, path, readable, closeSignal) {
     }
     // The shared index has its own priority; link it while this logical cell waits, so a later demand join
     // can promote the index without promoting another cell's background payload.
-    const indexPriorities = priority.indexPriorities ??= new Set();
-    indexPriorities.add(index.priority);
+    const sharedPriorities = priority.sharedPriorities ??= new Set();
+    sharedPriorities.add(index.priority);
     index.priority.value = Math.min(index.priority.value, priority.value);
     let entries;
     try {
       entries = await index.promise;
     } finally {
-      indexPriorities.delete(index.priority);
+      sharedPriorities.delete(index.priority);
     }
     if (!entries) return undefined;
     const linear = coords.reduce((n, coordinate, i) => n * indexShape[i] + coordinate % indexShape[i], 0);
     const offset = entries[2 * linear];
     if (offset < 0) return undefined;
     return readable.getRange(key, { offset, length: entries[2 * linear + 1] }, { signal, priority });
+  }
+
+  async function decode(bytes) {
+    if (!bytes) return { decoded: null, encodedBytes: 0 };
+    const decoded = await codec.decode(bytes);
+    if (!(decoded.data instanceof DTYPES[storage.dtype].Array) || decoded.data.length !== chunkElements) {
+      throw new Error(`${path}: decoded chunk does not match declared ${storage.dtype} shape ${storage.innerShape}`);
+    }
+    return { decoded, encodedBytes: bytes.length };
+  }
+
+  // Several logical overview cells can intersect one stored chunk. Share just its live read and
+  // decode. Each cell still owns its subscription and the ordinary reader owns the result cache.
+  async function readUnsharded(coords, signal, priority) {
+    const key = `${path}/${storage.keyOf(coords)}`;
+    closeSignal.throwIfAborted();
+    let entry = unsharded.get(key);
+    if (!entry) {
+      const controller = new AbortController();
+      const close = () => controller.abort(closeSignal.reason);
+      closeSignal.addEventListener('abort', close, { once: true });
+      entry = { controller, subscribers: 0, charged: false, priority: { value: priority.value } };
+      entry.promise = Promise.resolve()
+        .then(() => readable.get(key, { signal: controller.signal, priority: entry.priority }))
+        .then(decode)
+        .finally(() => {
+          closeSignal.removeEventListener('abort', close);
+          if (unsharded.get(key) === entry) unsharded.delete(key);
+        });
+      unsharded.set(key, entry);
+    }
+    const priorities = priority.sharedPriorities ??= new Set();
+    priorities.add(entry.priority);
+    entry.priority.value = Math.min(entry.priority.value, priority.value);
+    entry.subscribers++;
+    let abort;
+    try {
+      const result = await new Promise((resolve, reject) => {
+        abort = () => reject(signal.reason);
+        signal.addEventListener('abort', abort, { once: true });
+        entry.promise.then(resolve, reject);
+      });
+      signal.throwIfAborted();
+      const wireBytes = entry.charged ? 0 : result.encodedBytes;
+      entry.charged = true;
+      entry.estimatedWireBytes ??= result.encodedBytes / entry.subscribers;
+      return { ...result, wireBytes, estimatedWireBytes: entry.estimatedWireBytes };
+    } finally {
+      signal.removeEventListener('abort', abort);
+      priorities.delete(entry.priority);
+      if (--entry.subscribers === 0 && unsharded.get(key) === entry) {
+        unsharded.delete(key);
+        entry.controller.abort();
+      }
+    }
   }
 
   return async ({ t, row, col, chunkHeight, chunkWidth, nBand }, signal, priority) => {
@@ -71,19 +127,19 @@ export function createArrayReader(storage, path, readable, closeSignal) {
     };
     visit([], 0);
     let wireBytes = 0;
+    let estimatedWireBytes = 0;
     const mutableIndexes = new Map();
     await Promise.all(chunks.map(async (coords) => {
       signal.throwIfAborted();
       const read = async () => {
+        if (!storage.sharded) return readUnsharded(coords, signal, priority);
         const bytes = await chunkBytes(coords, signal, priority, mutableIndexes);
-        if (!bytes) return null;
-        wireBytes += bytes.length;
-        const decoded = await codec.decode(bytes);
-        if (!(decoded.data instanceof DTYPES[storage.dtype].Array) || decoded.data.length !== product(storage.innerShape)) throw new Error(`${path}: decoded chunk does not match declared ${storage.dtype} shape ${storage.innerShape}`);
-        return decoded;
+        wireBytes += bytes?.length ?? 0;
+        estimatedWireBytes += bytes?.length ?? 0;
+        return decode(bytes);
       };
-      let decoded;
-      try { decoded = await read(); }
+      let result;
+      try { result = await read(); }
       catch (error) {
         if (!storage.sharded || signal.aborted) throw error;
         const shardKey = `${path}/${storage.keyOf(coords.map((n, i) => Math.floor(n / indexShape[i])))}`;
@@ -91,9 +147,14 @@ export function createArrayReader(storage, path, readable, closeSignal) {
         mutableIndexes.delete(shardKey);
         // Re-read discovery metadata without adopting newer shapes: this array handle remains its opening snapshot.
         await Promise.all([readable.get('/zarr.json', { signal, priority, reload: true }), readable.get(`${path}/zarr.json`, { signal, priority, reload: true })]);
-        decoded = await read();
+        result = await read();
       }
+      const { decoded } = result;
       if (!decoded) return;
+      if (!storage.sharded) {
+        wireBytes += result.wireBytes;
+        estimatedWireBytes += result.estimatedWireBytes;
+      }
       const origin = coords.map((n, i) => n * storage.innerShape[i]);
       const lo = origin.map((n, i) => Math.max(n, start[i]));
       const hi = origin.map((n, i) => Math.min(n + storage.innerShape[i], end[i]));
@@ -107,6 +168,6 @@ export function createArrayReader(storage, path, readable, closeSignal) {
         }
       }
     }));
-    return { data: out, wireBytes };
+    return { data: out, wireBytes, estimatedWireBytes };
   };
 }
