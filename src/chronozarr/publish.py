@@ -463,6 +463,12 @@ def upload(
     A prefix holding any other object is refused unless `overwrite` is set; `overwrite`
     replaces objects whose content differs or cannot be verified and never deletes anything.
     """
+    if overwrite:
+        root = json.loads((plan.store / "zarr.json").read_bytes())
+        if root.get("attributes", {}).get(schema.STORAGE_PROFILE_ATTR) == schema.HISTORY_PROFILE:
+            raise PublishError(
+                "publish an exact pixel-history snapshot to a new, immutable prefix"
+            )
     dest = plan.destination
     state = inspect_destination(plan, adapter)
     if state.conflicts and not overwrite:

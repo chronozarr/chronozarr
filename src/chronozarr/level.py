@@ -8,7 +8,7 @@ from dataclasses import dataclass
 import numpy as np
 import zarr
 
-from chronozarr.schema import Transform
+from chronozarr.schema import HISTORY_PROFILE, STORAGE_PROFILE_ATTR, Transform
 
 
 @dataclass(frozen=True)
@@ -47,8 +47,12 @@ class LevelData:
 
     @property
     def cell_shape(self) -> tuple[int, int]:
-        """The (rows, columns) of one spatial chunk."""
-        return int(self.arrays[0].chunks[-2]), int(self.arrays[0].chunks[-1])
+        """The (rows, columns) of a logical cell in the array."""
+        array = self.arrays[0]
+        shape = array.chunks
+        if array.attrs.get(STORAGE_PROFILE_ATTR) == HISTORY_PROFILE:
+            shape = array.shards or shape
+        return int(shape[-2]), int(shape[-1])
 
     @property
     def time_chunk(self) -> int:

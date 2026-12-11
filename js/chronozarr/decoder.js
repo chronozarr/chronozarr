@@ -447,18 +447,24 @@ export class ChronoStore {
     this.dtype = storage.data[0].dtype;
     const bytesPerElement = DTYPES[this.dtype].bytes;
 
+    // The opt-in history profile splits each native shard for point reads. The map keeps using
+    // the original spatial cell size across the pyramid.
+    const native = storage.data[0];
+    const indexed = dataMetas[0].attributes?.chronozarr_storage_profile === 'exact-pixel-history-v1';
+    const cellShape = indexed && native.sharded ? native.shardShape : native.innerShape;
     this.levels = dataMetas.map((meta, lod) => {
       const [levelTime, nBand, height, width] = meta.shape;
       const [, chunkB, storedHeight, storedWidth] = storage.data[lod].innerShape;
       // Consumers keep one texture shape across the pyramid. The array adapter assembles every level
       // into the level-0 cell shape when its on-disk chunks differ.
-      const [chunkHeight, chunkWidth] = storage.data[0].innerShape.slice(-2);
+      const [chunkHeight, chunkWidth] = cellShape.slice(-2);
       requireStore(levelTime === nTime, url, `level ${lod} has ${levelTime} timesteps, times attr has ${nTime}`);
       requireStore(nBand === bands.length, url, `level ${lod} has ${nBand} bands, bands attr has ${bands.length}`);
       if (storage.data[lod].innerShape[0] !== 1 || chunkB !== nBand || chunkHeight !== chunkWidth || chunkHeight % 2 !== 0) notes.push(`level ${lod} chunk layout differs from the one-cell profile; cells are assembled from the declared chunks`);
       if (storedHeight !== chunkHeight || storedWidth !== chunkWidth) notes.push(`level ${lod} stored chunks are ${storedHeight}x${storedWidth}; reader cells use ${chunkHeight}x${chunkWidth} at every level`);
       const declaredGrid = levelMirror?.[lod]?.grid;
-      if (declaredGrid && JSON.stringify(declaredGrid) !== JSON.stringify([Math.ceil(height / storedHeight), Math.ceil(width / storedWidth)])) notes.push(`level ${lod} grid mirror disagrees with stored chunks; chunks define storage and reader cells define the logical grid`);
+      const [gridHeight, gridWidth] = indexed && lod === 0 ? [chunkHeight, chunkWidth] : [storedHeight, storedWidth];
+      if (declaredGrid && JSON.stringify(declaredGrid) !== JSON.stringify([Math.ceil(height / gridHeight), Math.ceil(width / gridWidth)])) notes.push(`level ${lod} grid mirror disagrees with stored chunks; chunks define storage and reader cells define the logical grid`);
       const mirror = levelMirror?.[lod];
       return {
         lod,
@@ -759,6 +765,39 @@ export class ChronoStore {
     if (options.signal?.aborted) throw abortError();
     const level = this.level(lod);
     return pixels.map(([x, y]) => samplePixelFrom(data, level, x, y));
+  }
+
+  /** One native pixel. For a general layout, read only the chunks intersecting the pixel. */
+  async readNativePoint(x, y, t, { signal, includeValues = true } = {}) {
+    const { nBand, nTime, width, height, chunkWidth, chunkHeight } = this.level(0);
+    if (![[x, width], [y, height], [t, nTime]].every(([p, size]) => Number.isInteger(p) && p >= 0 && p < size)) {
+      throw new RangeError('Invalid native pixel or timestep');
+    }
+    const owner = anySignal([signal, this.#closeController.signal].filter(Boolean));
+    const row = Math.floor(y / chunkHeight), col = Math.floor(x / chunkWidth);
+    const offset = (y % chunkHeight) * chunkWidth + x % chunkWidth;
+    const point = { t, row: y, col: x, chunkWidth: 1, chunkHeight: 1, nBand };
+    const values = async () => {
+      const reader = this.#arrayReaders.data[0];
+      if (reader) return (await reader(point, owner, { value: 0 })).data;
+      const data = await this.getRaw(0, row, col, t, { signal: owner });
+      const pixel = new data.constructor(nBand);
+      for (let b = 0; b < nBand; b++) {
+        const at = b * chunkWidth * chunkHeight + offset;
+        pixel.set(data.subarray(at, at + 1), b);
+      }
+      return pixel;
+    };
+    const validity = async () => {
+      const reader = this.#arrayReaders.mask[0];
+      if (reader) return (await reader(point, owner, { value: 0 })).data[0];
+      return (await this.getMask(0, row, col, t, { signal: owner }))[offset];
+    };
+    const [data, mask] = await Promise.all([
+      includeValues ? values() : null,
+      this.hasMask ? validity() : null,
+    ]);
+    return { data, mask };
   }
 
   /**

@@ -120,6 +120,9 @@ export function createArrayReader(storage, path, readable, closeSignal) {
     const end = rank === 4 ? [t + 1, nBand, spatial[0] + chunkHeight, spatial[1] + chunkWidth] : [t + 1, spatial[0] + chunkHeight, spatial[1] + chunkWidth];
     end.forEach((n, i) => { end[i] = Math.min(n, storage.shape[i]); });
     const out = new DTYPES[storage.dtype].Array((rank === 4 ? nBand : 1) * chunkHeight * chunkWidth).fill(storage.fillValue);
+    // Copy float32 backing words. A scalar float read can quiet a signaling NaN.
+    const float = storage.dtype === 'float32';
+    const target = float ? new Uint32Array(out.buffer) : out;
     const chunks = [];
     const visit = (coords, axis) => {
       if (axis === rank) { chunks.push(coords); return; }
@@ -158,12 +161,14 @@ export function createArrayReader(storage, path, readable, closeSignal) {
       const origin = coords.map((n, i) => n * storage.innerShape[i]);
       const lo = origin.map((n, i) => Math.max(n, start[i]));
       const hi = origin.map((n, i) => Math.min(n + storage.innerShape[i], end[i]));
+      const data = decoded.data;
+      const samples = float ? new Uint32Array(data.buffer, data.byteOffset, data.length) : data;
       for (let b = rank === 4 ? lo[1] : 0; b < (rank === 4 ? hi[1] : 1); b++) {
         for (let y = lo[rank - 2]; y < hi[rank - 2]; y++) {
           for (let x = lo[rank - 1]; x < hi[rank - 1]; x++) {
             const point = rank === 4 ? [t, b, y, x] : [t, y, x];
             const source = point.reduce((n, coordinate, i) => n + (coordinate - origin[i]) * decoded.stride[i], 0);
-            out[b * chunkHeight * chunkWidth + (y - spatial[0]) * chunkWidth + x - spatial[1]] = decoded.data[source];
+            target[b * chunkHeight * chunkWidth + (y - spatial[0]) * chunkWidth + x - spatial[1]] = samples[source];
           }
         }
       }

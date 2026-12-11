@@ -27,6 +27,7 @@ from chronozarr._publish_s3 import S3Adapter
 from chronozarr.append import append
 from chronozarr.cli import main
 from chronozarr.doctor import Check
+from chronozarr.history import prepare_history
 from chronozarr.publish import (
     IMMUTABLE,
     SHORT_TTL,
@@ -563,6 +564,23 @@ def test_refuses_to_update_when_an_existing_chunk_cannot_be_verified(stores, buc
 
     monkeypatch.setattr(bucket, "list_objects", list_without_checksum)
     assert "lack a verifiable MD5 checksum" in refusal(stores["v2"], bucket)
+
+
+def test_history_snapshot_requires_a_fresh_publish_prefix(tmp_path, bucket):
+    source = tmp_path / "source"
+    data = np.ones((1, 1, 4, 4), dtype=np.uint16)
+    chronozarr.encode(make_da(data), source, chunk_size=32)
+    output = tmp_path / "generation"
+    prepare_history(source, output)
+    snapshot = output / "store.zarr"
+    publish_first(snapshot, bucket)
+    before = hosted_digests(bucket)
+    with pytest.raises(PublishError, match="immutable prefix"):
+        plan_update(plan_for(source, bucket), bucket)
+    with pytest.raises(PublishError, match="immutable prefix"):
+        upload(plan_for(snapshot, bucket), bucket, overwrite=True)
+    assert hosted_digests(bucket) == before
+    assert not bucket.puts
 
 
 def test_refuses_an_empty_prefix_and_names_the_plain_command(stores, bucket):

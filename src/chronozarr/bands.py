@@ -217,6 +217,10 @@ def _set_band_roles(path: Path, roles: Mapping[str, str | None]) -> tuple[Band, 
         shown = "\n  ".join(problems[:5])
         raise ValueError(f"{path} does not validate, so nothing was changed:\n  {shown}")
     root = zarr.open_group(path, mode="r+", zarr_format=3, use_consolidated=False)
+    if root.attrs.get(schema.STORAGE_PROFILE_ATTR) == schema.HISTORY_PROFILE:
+        raise ValueError(
+            "set band roles on the source store and prepare a new pixel-history snapshot"
+        )
     parsed = schema.parse_root_attrs(root.attrs.asdict())
     bands = assign_roles(parsed.chronozarr.bands, roles)
     if bands == parsed.chronozarr.bands:
