@@ -108,9 +108,9 @@ test('rebuilt Mermaid renders math and sanitizes HTML through the real Vocs rend
 test('prepared classic bundle is reproducible and contains the patched modules', async () => {
   const core = require.resolve('mermaid');
   const bundle = await readFile(resolve(dirname(core), 'mermaid.js'), 'utf8');
-  assert.match(bundle, /DOMPurify\.version = "3\.4\.17"/);
+  assert.match(bundle, /DOMPurify\.version = "3\.5\.0"/);
   assert.match(bundle, /version\w* = "0\.18\.2"/);
-  assert.doesNotMatch(bundle, /DOMPurify\.version = "3\.4\.(?:12|16)"/);
+  assert.doesNotMatch(bundle, /DOMPurify\.version = "3\.4\.(?:12|16|17|18)"/);
   assert.doesNotMatch(bundle, /version\w* = "0\.16\.47"/);
   assert.match(bundle, /globalThis\.mermaid = /);
   const script = new URL('../scripts/prepare-mermaid.mjs', import.meta.url);
