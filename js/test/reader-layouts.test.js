@@ -282,3 +282,84 @@ test('different stored chunk shapes across levels share one logical cell shape f
   }
   store.close();
 });
+
+test('concurrent overview cells fetch a shared physical chunk once and preserve every value', async (t) => {
+  const readable = buildSyntheticStore({ ...spec, height: 8, width: 8, nLevels: 2 });
+  writeLayout(readable, 'data', [1, 3, 2, 2]);
+  writeLayout(readable, 'data', [1, 3, 4, 4], { lod: 1 });
+  const store = await openStore('memory://shared-overview', { store: readable, workers: 0 });
+  t.after(() => store.close());
+  const cells = [[0, 0], [0, 1], [1, 0], [1, 1]];
+  const results = await Promise.all(cells.map(([y, x]) => store.getRaw(1, y, x, 0)));
+  for (const [i, [row, col]] of cells.entries()) {
+    for (let b = 0; b < 3; b++) for (let y = 0; y < 2; y++) for (let x = 0; x < 2; x++) {
+      assert.equal(results[i][4*b + 2*y + x], value(0, b, 2*row + y, 2*col + x));
+    }
+  }
+  const physical = readable.log.filter(({ key }) => key === '/1/data/c/0/0/0/0');
+  assert.equal(physical.length, 1);
+  assert.equal((await store.getRaw(1, 1, 1, 1))[0], value(1, 0, 2, 2));
+  assert.equal(readable.log.filter(({ key }) => key === '/1/data/c/1/0/0/0').length, 1);
+});
+
+test('an overview consumer can abort while a peer completes the same chunk', async (t) => {
+  const readable = buildSyntheticStore({ ...spec, height: 8, width: 8, nLevels: 2 });
+  writeLayout(readable, 'data', [1, 3, 2, 2]);
+  writeLayout(readable, 'data', [1, 3, 4, 4], { lod: 1 });
+  const store = await openStore('memory://shared-overview-abort', { store: readable, workers: 0 });
+  t.after(() => store.close());
+  const get = readable.get.bind(readable);
+  const started = Promise.withResolvers();
+  const resume = Promise.withResolvers();
+  const signals = [];
+  readable.get = async (key, options) => {
+    if (key === '/1/data/c/0/0/0/0') {
+      signals.push(options.signal);
+      started.resolve();
+      await resume.promise;
+      options.signal.throwIfAborted();
+    }
+    return get(key, options);
+  };
+  t.after(() => resume.resolve());
+  const owner = new AbortController();
+  const first = store.getRaw(1, 0, 0, 0, { signal: owner.signal });
+  const rejected = assert.rejects(first, { name: 'AbortError' });
+  const joined = store.getRaw(1, 1, 1, 0);
+  await started.promise;
+  owner.abort();
+  await rejected;
+  resume.resolve();
+  assert.equal((await joined)[0], value(0, 0, 2, 2));
+  assert.equal(signals.length, 1);
+  assert.equal(signals[0].aborted, false);
+});
+
+test('after its only overview consumer aborts, the chunk can be requested anew', async (t) => {
+  const readable = buildSyntheticStore({ ...spec, height: 8, width: 8, nLevels: 2 });
+  writeLayout(readable, 'data', [1, 3, 2, 2]);
+  writeLayout(readable, 'data', [1, 3, 4, 4], { lod: 1 });
+  const store = await openStore('memory://shared-overview-retry', { store: readable, workers: 0 });
+  t.after(() => store.close());
+  const get = readable.get.bind(readable);
+  const started = Promise.withResolvers();
+  const stopped = Promise.withResolvers();
+  let count = 0;
+  readable.get = async (key, options) => {
+    if (key === '/1/data/c/0/0/0/0' && ++count === 1) {
+      started.resolve();
+      await new Promise((resolve) => options.signal.addEventListener('abort', resolve, { once: true }));
+      stopped.resolve();
+      options.signal.throwIfAborted();
+    }
+    return get(key, options);
+  };
+  const owner = new AbortController();
+  const first = store.getRaw(1, 0, 0, 0, { signal: owner.signal });
+  const rejected = assert.rejects(first, { name: 'AbortError' });
+  await started.promise;
+  owner.abort();
+  await Promise.all([rejected, stopped.promise]);
+  assert.equal((await store.getRaw(1, 1, 1, 0))[0], value(0, 0, 2, 2));
+  assert.equal(count, 2);
+});
