@@ -1,9 +1,10 @@
 # chronozarr.org
 
 Vocs 1.4.1 + React + MDX, matching the dgov docs framework. Targeted overrides
-pin patched DOMPurify 3.4.17, KaTeX 0.18.2 and TOML 5.0.1, and keep Vite on the
-patched 7.3.7 and 8.3.4 branches used by the framework. These versions passed
-the seven-day release-age limit and a full `npm audit` on 2026-10-23.
+pin patched DOMPurify 3.5.0, KaTeX 0.18.2, TOML 5.0.1 and `css-what` 8.1.0,
+and keep Vite on the patched 7.3.7 and 8.3.4 branches used by the framework.
+The site workflow enforces a seven-day release age and audits the resolved
+dependencies.
 
 `mermaid-isomorphic` renders Mermaid's classic browser bundle, which embeds
 old DOMPurify and KaTeX independently of the installed packages. The

@@ -1011,7 +1011,7 @@
   }
   .open-store label { font-size: 12px; color: var(--text-2); white-space: nowrap; }
   .open-store input {
-    flex: 1 1 160px;
+    flex: 1 1 0;
     min-width: 0;
     height: 30px;
     padding: 0 10px;
@@ -1064,7 +1064,7 @@
     <label for="open-store-url">Open store URL</label>
     <input id="open-store-url" type="text" inputmode="url" enterkeyhint="go" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="https://host/path/to/store">
     <button type="submit" class="export-btn">Open</button>
-    <p class="open-store-message">These demos use prepared example datasets. Follow the quickstart to convert your own GeoTIFFs or Zarr data and open the result in this viewer.</p>
+    <p class="open-store-message">These demos use prepared stores. The quickstart shows how to convert GeoTIFFs or Zarr data.</p>
     <p id="open-store-status" class="open-store-message" role="status" hidden></p>
     <p id="open-store-error" class="open-store-message open-store-error" role="alert" hidden></p>
   </form>
