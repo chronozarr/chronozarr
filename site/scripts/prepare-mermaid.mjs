@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 
 const site = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const lock = JSON.parse(await readFile(resolve(site, 'package-lock.json'), 'utf8'));
-const expected = { mermaid: '11.17.2', dompurify: '3.4.17', katex: '0.18.2' };
+const expected = { mermaid: '11.17.2', dompurify: '3.5.0', katex: '0.18.2' };
 const entries = new Set();
 const slash = path => path.replaceAll('\\', '/');
 
