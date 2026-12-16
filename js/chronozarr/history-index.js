@@ -96,7 +96,40 @@ function transport(fetcher) {
   const whole = async (url, expected, length, signal) => verify(await get(url, signal), expected, length);
   function pinned(url, [expected, size, etag], signal) {
     let body;
+    let firstRead;
+    let verifiedRange = false;
     const readWhole = () => body ??= whole(url, expected, size, signal);
+    async function readRange(offset, length, end) {
+      if (!body && typeof etag === 'string' && STRONG_ETAG.test(etag)) {
+        let response;
+        try {
+          response = await get(url, signal, { Range: 'bytes=' + offset + '-' + end, 'If-Match': etag });
+        } catch (error) {
+          propagateAbort(error, signal);
+          // A host can decline If-Match in a CORS preflight and still serve an ordinary GET.
+        }
+        if (response?.status === 200) {
+          if (body) await discard(response);
+          else body = verify(response, expected, size);
+        } else if (response?.status === 206 && !response.redirected && identityCoding(response) &&
+                   response.headers.get('ETag') === etag &&
+                   response.headers.get('Content-Range')?.toLowerCase() === 'bytes ' + offset + '-' + end + '/' + size &&
+                   (response.headers.get('Content-Length') ?? String(length)) === String(length)) {
+          try {
+            const partial = new Uint8Array(await response.arrayBuffer());
+            if (partial.length === length) {
+              verifiedRange = true;
+              return partial;
+            }
+          } catch (error) {
+            propagateAbort(error, signal);
+          }
+        } else if (response) {
+          await discard(response);
+        }
+      }
+      return (await readWhole()).subarray(offset, end + 1);
+    }
     return {
       whole: readWhole,
       async range(offset, length) {
@@ -105,31 +138,17 @@ function transport(fetcher) {
             !Number.isSafeInteger(end) || offset < 0 || length <= 0 || end >= size) {
           throw new Error('History byte range is outside its pinned object');
         }
-        if (!body && typeof etag === 'string' && STRONG_ETAG.test(etag)) {
-          let response;
-          try {
-            response = await get(url, signal, { Range: 'bytes=' + offset + '-' + end, 'If-Match': etag });
-          } catch (error) {
-            propagateAbort(error, signal);
-            // A host can decline If-Match in a CORS preflight and still serve an ordinary GET.
-          }
-          if (response?.status === 200) {
-            body = verify(response, expected, size);
-          } else if (response?.status === 206 && !response.redirected && identityCoding(response) &&
-                     response.headers.get('ETag') === etag &&
-                     response.headers.get('Content-Range')?.toLowerCase() === 'bytes ' + offset + '-' + end + '/' + size &&
-                     (response.headers.get('Content-Length') ?? String(length)) === String(length)) {
-            try {
-              const partial = new Uint8Array(await response.arrayBuffer());
-              if (partial.length === length) return partial;
-            } catch (error) {
-              propagateAbort(error, signal);
-            }
-          } else if (response) {
-            await discard(response);
-          }
+        // A shard that declines its first range needs just one verified whole read.
+        // Once a partial succeeds, its remaining bands can fetch their own exact ranges.
+        if (firstRead) await firstRead;
+        signal?.throwIfAborted();
+        if (body || verifiedRange) return readRange(offset, length, end);
+        firstRead = readRange(offset, length, end);
+        try {
+          return await firstRead;
+        } finally {
+          firstRead = null;
         }
-        return (await readWhole()).subarray(offset, end + 1);
       },
     };
   }
@@ -170,6 +189,15 @@ function validateMirror(raw, consolidated) {
 
 function view(bytes) {
   return new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+}
+
+async function finishReads(reads) {
+  const results = await Promise.allSettled(reads);
+  const failures = results.flatMap((result) => result.status === 'rejected' ? [result.reason] : []);
+  if (failures.length) {
+    throw failures.find((error) => error instanceof HistorySnapshotMismatch) ??
+      failures.find((error) => !isAbort(error)) ?? failures[0];
+  }
 }
 
 function readPair(pairs, at, payloadBytes) {
@@ -356,16 +384,16 @@ export async function openHistoryIndex({ storeUrl, indexUrl, manifestSha256, fet
           const decode = (bytes) => decoder.decode(bytes, 0, owner, spec);
           return { payloadBytes, sample: nativeSampler(object, payloadBytes, nPackets, decode, owner) };
         });
-        for (const channel of channels) {
+        const readChannel = async (channel) => {
           const mask = channel === nBand;
           const native = natives[Number(mask)];
-          if (!native) continue;
+          if (!native) return;
           const { payloadBytes, sample } = native;
           const indexedPair = records && (() => readPair(records, (channel - firstChannel) * rowBytes + local * PAIR_BYTES, payloadBytes));
           const packet = (mask ? 0 : channel * nCells) + cell;
           const chunk = await sample(packet, indexedPair);
           owner?.throwIfAborted();
-          if (!chunk) continue;
+          if (!chunk) return;
           for (const dateSlot of slotsByDate.get(t)) {
             if (mask) validity[dateSlot] = chunk[pixel];
             else for (const bandSlot of slotsByBand.get(channel)) {
@@ -373,6 +401,11 @@ export async function openHistoryIndex({ storeUrl, indexUrl, manifestSha256, fet
               values.set(chunk.subarray(pixel, pixel + 1), dateSlot * bands.length + bandSlot);
             }
           }
+        };
+        // A date has independent band packets. Bound the range fan-out even when the
+        // caller requests many bands, without making each band wait for the previous one.
+        for (let offset = 0; offset < channels.length; offset += 4) {
+          await finishReads(channels.slice(offset, offset + 4).map(readChannel));
         }
         owner?.throwIfAborted();
         if (onDate) for (const slot of slotsByDate.get(t)) {
@@ -381,12 +414,7 @@ export async function openHistoryIndex({ storeUrl, indexUrl, manifestSha256, fet
         }
       }
       for (let offset = 0; offset < selectedDates.length; offset += 6) {
-        const results = await Promise.allSettled(selectedDates.slice(offset, offset + 6).map(readDate));
-        const failures = results.flatMap((result) => result.status === 'rejected' ? [result.reason] : []);
-        if (failures.length) {
-          throw failures.find((error) => error instanceof HistorySnapshotMismatch) ??
-            failures.find((error) => !isAbort(error)) ?? failures[0];
-        }
+        await finishReads(selectedDates.slice(offset, offset + 6).map(readDate));
       }
     }
     owner?.throwIfAborted();

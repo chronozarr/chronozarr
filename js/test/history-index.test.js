@@ -254,6 +254,21 @@ test('an invalid directory page falls back to the verified native shard index an
   assert.ok(shards.every(({ range }) => !range));
 });
 
+test('parallel bands share a verified whole shard when a later range is declined', async () => {
+  const f = await fixture('uint16', false);
+  const log = [];
+  let ranges = 0;
+  const index = await open(f, log, ({ path, range }) => {
+    if (range && path.includes('/data/c/') && ++ranges > 1) {
+      return new Response(null, { status: 412 });
+    }
+  });
+  const { values } = await index.read(x, y, [0, 1, 2], [0]);
+  assert.deepEqual([...values], [1, 2, 3]);
+  assert.equal(ranges, 3);
+  assert.equal(log.filter(({ path, range }) => path.includes('/data/c/') && !range).length, 1);
+});
+
 test('a changed canonical object cannot be returned as fallback', async () => {
   const f = await fixture('uint16', false);
   const requests = [];
