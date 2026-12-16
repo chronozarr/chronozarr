@@ -1,7 +1,11 @@
 [
   {
     "name": "Ucayali River, Peru (Santa Mar\u00eda reach)",
-    "url": "https://data.chronozarr.org/ucayali_santa_maria_v03"
+    "url": "https://data.chronozarr.org/ucayali_santa_maria_v03_history_a162db9e7225/store.zarr/",
+    "history": {
+      "indexUrl": "https://data.chronozarr.org/ucayali_santa_maria_v03_history_a162db9e7225/history/",
+      "manifestSha256": "a162db9e722546b3c39b75d0e5952ec60da3b610920ee4c52a15fec4b42edeb1"
+    }
   },
   {
     "name": "Sentinel-1 C-band backscatter, Ucayali River, Peru (VV, VH, monthly 2017\u20132026)",
