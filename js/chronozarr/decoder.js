@@ -327,6 +327,7 @@ export async function openStore(baseUrl, options = {}) {
       datasets,
       names,
       levelMirror: cz.levels ?? null,
+      rootBytes,
       transform,
       crs: geometry[0],
       dataMetas,
@@ -402,6 +403,7 @@ export class ChronoStore {
   #network;
   #counters;
   #policy;
+  #historyRootBytes = null;
   /** What the last prefetch call saw: its timestep and view, until when the viewer counts as scrubbing or playing, and the idle bytes started in this view since. */
   #activity = { t: null, viewKey: null, activeUntil: -Infinity, idleSpent: 0 };
 
@@ -413,7 +415,7 @@ export class ChronoStore {
   /** Called with {type:'chunk', key, background, requestedAt, fetchedAt, decodedAt, bytes} per loaded chunk. */
   probe = null;
 
-  constructor({ url, cz, notes, datasets, names, levelMirror, transform, crs, dataMetas, storage, specs, readable, decoder, network, bandwidth, limiter, clock, budgets, policy }) {
+  constructor({ url, cz, notes, datasets, names, levelMirror, rootBytes, transform, crs, dataMetas, storage, specs, readable, decoder, network, bandwidth, limiter, clock, budgets, policy }) {
     this.url = url;
     this.variable = names.data;
     this.notes = notes;
@@ -451,6 +453,7 @@ export class ChronoStore {
     // the original spatial cell size across the pyramid.
     const native = storage.data[0];
     const indexed = dataMetas[0].attributes?.chronozarr_storage_profile === 'exact-pixel-history-v1';
+    if (indexed) this.#historyRootBytes = rootBytes.slice();
     const cellShape = indexed && native.sharded ? native.shardShape : native.innerShape;
     this.levels = dataMetas.map((meta, lod) => {
       const [levelTime, nBand, height, width] = meta.shape;
@@ -486,7 +489,10 @@ export class ChronoStore {
     this.#arrayReaders = Object.fromEntries(['data', 'mask', 'coverage'].map((kind) => [kind, storage[kind]?.map((s, lod) => {
       const level = this.levels[lod];
       const shape = kind === 'data' ? [1, level.nBand, level.chunkHeight, level.chunkWidth] : [1, level.chunkHeight, level.chunkWidth];
-      return isCellStorage(s, shape) ? null : createArrayReader(s, `/${datasets[lod].path}/${names[kind]}`, readable, this.#closeController.signal);
+      return isCellStorage(s, shape) ? null : createArrayReader(
+        s, `/${datasets[lod].path}/${names[kind]}`, readable, this.#closeController.signal,
+        { wholeCells: indexed && lod === 0 && kind !== 'coverage' },
+      );
     }) ?? null]));
     this.notes = Object.freeze([...new Set(notes)]);
 
@@ -798,6 +804,11 @@ export class ChronoStore {
       this.hasMask ? validity() : null,
     ]);
     return { data, mask };
+  }
+
+  /** The root used by this reader, for verifying an opted-in history manifest against the open store. */
+  get historyRootBytes() {
+    return this.#historyRootBytes?.slice();
   }
 
   /**

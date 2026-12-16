@@ -190,8 +190,8 @@ function nativeSampler(object, payloadBytes, nPackets, decode, signal) {
         const pair = indexedPair();
         return pair === null ? null : await decode(await object.range(...pair));
       } catch (error) {
-        propagateAbort(error, signal);
         if (error instanceof HistorySnapshotMismatch) throw error;
+        propagateAbort(error, signal);
       }
     }
     const body = await object.whole();
@@ -204,8 +204,11 @@ function nativeSampler(object, payloadBytes, nPackets, decode, signal) {
   };
 }
 
-async function openLayout(store, manifest, whole, signal) {
-  const root = parseJson(await whole(store('zarr.json'), manifest.root, undefined, signal));
+async function openLayout(store, manifest, whole, signal, rootBytes) {
+  if (rootBytes && !await matchesDigest(rootBytes, manifest.root)) {
+    throw new HistorySnapshotMismatch('The open Zarr root differs from the pinned history snapshot');
+  }
+  const root = parseJson(rootBytes ?? await whole(store('zarr.json'), manifest.root, undefined, signal));
   const baseUrl = store('');
   const { cz } = parseRoot(root, baseUrl);
   const variable = cz.variable ?? 'data';
@@ -238,7 +241,7 @@ async function openLayout(store, manifest, whole, signal) {
  * Open a manifest hash obtained from trusted publication metadata, against the immutable Zarr generation
  * it describes. A custom fetcher takes a Request, just as it does in openStore.
  */
-export async function openHistoryIndex({ storeUrl, indexUrl, manifestSha256, fetcher = fetch, signal }) {
+export async function openHistoryIndex({ storeUrl, indexUrl, manifestSha256, fetcher = fetch, signal, rootBytes }) {
   if (!digest(manifestSha256)) throw new TypeError('A trusted SHA-256 history manifest digest is required');
   const store = directoryUrl(storeUrl);
   const index = directoryUrl(indexUrl);
@@ -248,8 +251,8 @@ export async function openHistoryIndex({ storeUrl, indexUrl, manifestSha256, fet
   try {
     manifest = parseJson(await whole(index('manifest.json'), manifestSha256, undefined, signal));
   } catch (error) {
-    propagateAbort(error, signal);
     if (error instanceof HistorySnapshotMismatch) throw error;
+    propagateAbort(error, signal);
     throw new HistoryIndexUnavailable('The pinned history manifest is unavailable');
   }
   if (manifest?.profile !== PROFILE || !digest(manifest.root) || !digest(manifest.data) ||
@@ -258,7 +261,7 @@ export async function openHistoryIndex({ storeUrl, indexUrl, manifestSha256, fet
     throw new HistoryIndexUnavailable('The pinned history manifest has an unsupported format');
   }
 
-  const { nTime, nBand, height, width, edge, dataPath, dataStorage, maskStorage } = await openLayout(store, manifest, whole, signal);
+  const { nTime, nBand, height, width, edge, dataPath, dataStorage, maskStorage } = await openLayout(store, manifest, whole, signal, rootBytes);
   const dtype = dataStorage.dtype;
   const hasMask = maskStorage !== null;
   const cellsPerEdge = edge / PACKET_EDGE;
@@ -268,7 +271,7 @@ export async function openHistoryIndex({ storeUrl, indexUrl, manifestSha256, fet
   const maskSpec = hasMask ? decodeSpec(maskStorage) : null;
   const decoder = new MainThreadDecoder({ codecLoaders });
 
-  async function read(x, y, bands, dates, { signal: owner = signal } = {}) {
+  async function read(x, y, bands, dates, { signal: owner = signal, onDate } = {}) {
     owner?.throwIfAborted();
     if (!Number.isInteger(x) || !Number.isInteger(y) || x < 0 || x >= width || y < 0 || y >= height ||
         !Array.isArray(bands) || !Array.from(bands).every((b) => Number.isInteger(b) && b >= 0 && b < nBand) ||
@@ -288,8 +291,8 @@ export async function openHistoryIndex({ storeUrl, indexUrl, manifestSha256, fet
       if (!sameShape(tile?.tile, [row, col]) || !Array.isArray(tile.pages) ||
           tile.pages.length !== Math.ceil(nTime / PAGE_DATES)) throw new Error('Invalid history tile receipt');
     } catch (error) {
-      propagateAbort(error, owner);
       if (error instanceof HistorySnapshotMismatch) throw error;
+      propagateAbort(error, owner);
       throw new HistoryIndexUnavailable('The pinned history tile receipt is unavailable');
     }
 
@@ -371,9 +374,19 @@ export async function openHistoryIndex({ storeUrl, indexUrl, manifestSha256, fet
             }
           }
         }
+        owner?.throwIfAborted();
+        if (onDate) for (const slot of slotsByDate.get(t)) {
+          const start = slot * bands.length;
+          onDate(t, values.subarray(start, start + bands.length), validity?.[slot] ?? null);
+        }
       }
       for (let offset = 0; offset < selectedDates.length; offset += 6) {
-        await Promise.all(selectedDates.slice(offset, offset + 6).map(readDate));
+        const results = await Promise.allSettled(selectedDates.slice(offset, offset + 6).map(readDate));
+        const failures = results.flatMap((result) => result.status === 'rejected' ? [result.reason] : []);
+        if (failures.length) {
+          throw failures.find((error) => error instanceof HistorySnapshotMismatch) ??
+            failures.find((error) => !isAbort(error)) ?? failures[0];
+        }
       }
     }
     owner?.throwIfAborted();

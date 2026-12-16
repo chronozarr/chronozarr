@@ -207,6 +207,13 @@ The local preparation step works offline. Before serving accelerated histories,
 [qualify the publishing contract](hosting-requirements.md#qualify-an-exact-history-host)
 on a private fixture. Use fresh generation prefixes.
 
+In a hosted viewer catalog, set the entry's `url` to the immutable
+`store.zarr` URL. Add `history.indexUrl` for its history directory and
+`history.manifestSha256` for the verified manifest digest. The viewer checks
+the manifest against the root it opened and uses the index for native
+single-pixel charts. Overview charts and the 3×3 water-fraction calculation
+read the Zarr cells. Use the canonical Zarr URL in shared links.
+
 ## Next
 
 - [Append timesteps](append.md) to a published store, then `publish --update`.

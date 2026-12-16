@@ -1,126 +1,10 @@
-import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
+import { openStore } from '../chronozarr/decoder.js';
 import { HistoryIndexUnavailable, HistorySnapshotMismatch, openHistoryIndex } from '../chronozarr/history-index.js';
-import { buildSyntheticStore, crc32c } from '../support/synthetic-store.js';
-import Zstd from '../vendor/numcodecs/zstd.js';
 
-const codec = Zstd.fromConfig({ level: 1 });
-const encodeJson = (value) => new TextEncoder().encode(JSON.stringify(value));
-const hash = (bytes) => createHash('sha256').update(bytes).digest('hex');
-const quote = (value) => '"' + value + '"';
-const arrays = { uint8: Uint8Array, uint16: Uint16Array, int16: Int16Array, float32: Float32Array };
-const empty = 0xffffffffffffffffn;
-const x = 66, y = 33;
-const cells = 4, selectedCell = 2, edge = 64;
-const nTime = 19, nBand = 3;
-const signalNaN = 0x7f800007;
-const minusZero = 0x80000000;
-
-function pack(shards) {
-  const contents = shards.filter(Boolean);
-  const size = contents.reduce((total, bytes) => total + bytes.length, 0);
-  const bytes = new Uint8Array(size + shards.length * 16 + 4);
-  const offsets = new DataView(bytes.buffer, size);
-  let offset = 0;
-  shards.forEach((chunk, i) => {
-    offsets.setBigUint64(i * 16, chunk ? BigInt(offset) : empty, true);
-    offsets.setBigUint64(i * 16 + 8, chunk ? BigInt(chunk.length) : empty, true);
-    if (chunk) { bytes.set(chunk, offset); offset += chunk.length; }
-  });
-  offsets.setUint32(shards.length * 16, crc32c(bytes.subarray(size, -4)), true);
-  return { bytes, offsets };
-}
-
-async function fixture(dtype = 'uint16', mask = true, { etags = true, version = 0, variable } = {}) {
-  const fill = dtype === 'int16' ? -51 : 0;
-  const value = (t, b) => t === 4 || (t === 17 && b === 1) ? fill :
-    dtype === 'int16' ? -25 * t - b - 1 - version : 11 * t + b + 1 + version;
-  const valid = (t) => t !== 17 && t % 2 === 0 ? 1 : 0;
-  const source = buildSyntheticStore({ dtype, mask, nTime, nBand, width: 67, height: 35, chunk: edge, sharded: false, nodata: fill });
-  const root = JSON.parse(new TextDecoder().decode(source.files.get('/zarr.json')));
-  if (variable === undefined) delete root.attributes.chronozarr.variable;
-  else root.attributes.chronozarr.variable = variable;
-  const dataPath = '/0/' + encodeURIComponent(variable ?? 'data');
-  const storePath = '/store/' + version;
-  const indexPath = '/index/' + version;
-  const files = new Map([[storePath + '/zarr.json', encodeJson(root)]]);
-  const put = (path, bytes) => {
-    const id = hash(bytes);
-    files.set(path ?? indexPath + '/objects/' + id, bytes);
-    return etags ? [id, bytes.length, quote(id)] : [id, bytes.length];
-  };
-  const configure = (kind) => {
-    const path = '/0/' + kind + '/zarr.json';
-    const meta = JSON.parse(new TextDecoder().decode(source.files.get(path)));
-    meta.chunk_grid.configuration.chunk_shape = kind === 'data' ? [1, nBand, edge, edge] : [1, edge, edge];
-    meta.codecs = [{ name: 'sharding_indexed', configuration: {
-      chunk_shape: kind === 'data' ? [1, 1, 32, 32] : [1, 32, 32],
-      codecs: [{ name: 'bytes', ...(kind === 'data' ? { configuration: { endian: 'little' } } : {}) }, { name: 'zstd', configuration: { level: 1 } }],
-      index_codecs: [{ name: 'bytes', configuration: { endian: 'little' } }, { name: 'crc32c' }],
-      index_location: 'end',
-    } }];
-    return put(storePath + (kind === 'data' ? dataPath : '/0/mask') + '/zarr.json', encodeJson(meta))[0];
-  };
-  const manifest = {
-    profile: 'exact-pixel-history-v1',
-    root: hash(files.get(storePath + '/zarr.json')),
-    data: configure('data'),
-    mask: mask ? configure('mask') : null,
-    tiles: {},
-  };
-  const pages = [];
-  const nChannels = nBand + Number(mask);
-  for (let first = 0; first < nTime; first += 16) {
-    const count = Math.min(16, nTime - first);
-    const entries = new Uint8Array(cells * nChannels * count * 16).fill(255);
-    const records = new DataView(entries.buffer);
-    const refs = [];
-    for (let local = 0; local < count; local++) {
-      const t = first + local;
-      const dataShards = Array(nBand * cells).fill(null);
-      for (let b = 0; b < nBand; b++) {
-        if (t === 4 || (t === 17 && b === 1)) continue;
-        const packet = new arrays[dtype](32 ** 2).fill(value(t, b));
-        if (dtype === 'float32') {
-          const words = new Uint32Array(packet.buffer);
-          if (t === 0) words[1 * 32 + 2] = b === 0 ? signalNaN : minusZero;
-        }
-        dataShards[b * cells + selectedCell] = await codec.encode(new Uint8Array(packet.buffer));
-      }
-      const validityShards = Array(cells).fill(null);
-      if (mask && t !== 17) validityShards[selectedCell] = await codec.encode(new Uint8Array(32 ** 2).fill(valid(t)));
-      const data = t === 4 ? null : pack(dataShards);
-      const validity = !mask || t === 17 ? null : pack(validityShards);
-      refs.push([
-        data && put(storePath + dataPath + '/c/' + t + '/0/0/1', data.bytes),
-        validity && put(storePath + '/0/mask/c/' + t + '/0/1', validity.bytes),
-      ]);
-      for (let cell = 0; cell < cells; cell++) {
-        for (let channel = 0; channel < nChannels; channel++) {
-          const isMask = channel === nBand;
-          const native = isMask ? validity : data;
-          if (!native) continue;
-          const pair = ((isMask ? 0 : channel * cells) + cell) * 16;
-          const record = ((cell * nChannels + channel) * count + local) * 16;
-          records.setBigUint64(record, native.offsets.getBigUint64(pair, true), true);
-          records.setBigUint64(record + 8, native.offsets.getBigUint64(pair + 8, true), true);
-        }
-      }
-    }
-    pages.push({ index: put(null, entries), shards: refs });
-  }
-  manifest.tiles['0/1'] = put(null, encodeJson({ tile: [0, 1], pages }));
-  const manifestSha256 = put(indexPath + '/manifest.json', encodeJson(manifest))[0];
-  return {
-    files, value, valid, pages, manifest, storePath, indexPath,
-    args: {
-      storeUrl: 'https://example.test' + storePath + '?signed=example',
-      indexUrl: 'https://example.test' + indexPath + '?signed=example',
-      manifestSha256,
-    },
-  };
-}
+import { arrays, encodeJson, fixture, hash, minusZero, quote, signalNaN, x, y } from '../support/history-fixture.js';
 
 function server(files, log, inject = () => {}) {
   return async (request) => {
@@ -129,12 +13,17 @@ function server(files, log, inject = () => {}) {
     const path = url.pathname;
     const range = request.headers.get('Range');
     const ifMatch = request.headers.get('If-Match');
-    log.push({ path, range, ifMatch });
+    log.push({ path, range, ifMatch, method: request.method });
     request.signal.throwIfAborted();
     const file = files.get(path);
     if (!file) return new Response(null, { status: 404 });
     const etag = quote(hash(file));
-    const [start, end] = range ? range.slice(6).split('-').map(Number) : [0, file.length - 1];
+    if (request.method === 'HEAD') return new Response(null, {
+      headers: { ETag: etag, 'Content-Length': String(file.length) },
+    });
+    const [start, end] = range?.startsWith('bytes=-')
+      ? [file.length - Number(range.slice(7)), file.length - 1]
+      : range ? range.slice(6).split('-').map(Number) : [0, file.length - 1];
     const headers = new Headers({ ETag: etag, 'Content-Length': String(end - start + 1) });
     if (range) headers.set('Content-Range', 'bytes ' + start + '-' + end + '/' + file.length);
     const bytes = file.slice(start, end + 1);
@@ -144,6 +33,87 @@ function server(files, log, inject = () => {}) {
 }
 
 const open = (f, log = [], inject) => openHistoryIndex({ ...f.args, fetcher: server(f.files, log, inject) });
+
+test('a history manifest is checked against the root that the viewer opened', async () => {
+  const f = await fixture();
+  const rootBytes = f.files.get(f.storePath + '/zarr.json');
+  const oldRoot = JSON.parse(new TextDecoder().decode(rootBytes));
+  oldRoot.attributes.chronozarr.times[0] = '2000-01-01';
+  const fetcher = server(f.files, []);
+  await assert.rejects(openHistoryIndex({ ...f.args, fetcher, rootBytes: encodeJson(oldRoot) }), HistorySnapshotMismatch);
+  f.files.delete(f.storePath + '/zarr.json');
+  const index = await openHistoryIndex({ ...f.args, fetcher, rootBytes });
+  const { values } = await index.read(x, y, [0], [0]);
+  assert.deepEqual([...values], [f.value(0, 0)]);
+});
+
+test('verified chart dates settle before a native read reports a failure', async () => {
+  const f = await fixture();
+  const ordinaryFetch = server(f.files, []);
+  const index = await openHistoryIndex({
+    ...f.args,
+    fetcher: async (request) => {
+      const key = new URL(request.url).pathname;
+      if (key.endsWith('/data/c/0/0/0/1')) return new Response(null, { status: 404 });
+      if (key.endsWith('/data/c/1/0/0/1')) await delay(20);
+      return ordinaryFetch(request);
+    },
+  });
+  const verified = [];
+  await assert.rejects(index.read(x, y, [0], [0, 1], {
+    onDate: (t, value) => verified.push([t, value[0]]),
+  }), /Pinned history object unavailable/);
+  assert.deepEqual(verified, [[1, f.value(1, 0)]]);
+});
+
+test('a later cancellation preserves a known canonical history failure', async () => {
+  const f = await fixture();
+  const controller = new AbortController();
+  const { promise: unavailable, resolve: foundUnavailable } = Promise.withResolvers();
+  const ordinaryFetch = server(f.files, []);
+  const index = await openHistoryIndex({
+    ...f.args,
+    fetcher: async (request) => {
+      const key = new URL(request.url).pathname;
+      if (key.endsWith('/data/c/0/0/0/1')) {
+        if (!request.headers.has('Range')) foundUnavailable();
+        return new Response(null, { status: 404 });
+      }
+      if (key.endsWith('/data/c/1/0/0/1')) await delay(60, undefined, { signal: request.signal });
+      return ordinaryFetch(request);
+    },
+  });
+  const checked = assert.rejects(index.read(x, y, [0], [1, 0], { signal: controller.signal }),
+    /Pinned history object unavailable \(HTTP 404\)/);
+  await unavailable;
+  await delay(1);
+  controller.abort();
+  await checked;
+});
+
+test('an indexed native map cell reads one whole standard shard, and a point reads ranges', async () => {
+  const f = await fixture();
+  const log = [];
+  const store = await openStore(f.args.storeUrl, { fetch: server(f.files, log) });
+  try {
+    const { chunkWidth } = store.level(0);
+    assert.equal(chunkWidth, 64);
+    const cell = await store.getRaw(0, 0, 1, 0);
+    assert.equal(cell[y * chunkWidth + x % chunkWidth], f.value(0, 0));
+    assert.equal(cell[0], 0, 'absent packets are filled within an edge cell');
+    const mask = await store.getMask(0, 0, 1, 0);
+    assert.equal(mask[y * chunkWidth + x % chunkWidth], f.valid(0));
+    assert.deepEqual(log.filter(({ path }) => path.includes('/c/')).map(({ range }) => range), [null, null]);
+    log.length = 0;
+    const point = await store.readNativePoint(x, y, 2);
+    assert.deepEqual([...point.data], [0, 1, 2].map((band) => f.value(2, band)));
+    assert.equal(point.mask, f.valid(2));
+    const ranges = log.filter(({ path, method }) => method === 'GET' && path.includes('/c/'));
+    assert.ok(ranges.length > 0 && ranges.every(({ range }) => range));
+  } finally {
+    store.close();
+  }
+});
 
 for (const dtype of Object.keys(arrays)) {
   test('exact history preserves ' + dtype + ' through edges, sparse dates and mask packets', async () => {

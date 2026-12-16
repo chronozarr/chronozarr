@@ -2,7 +2,7 @@
 import { createCodecPipeline } from '../vendor/zarrita/codecs.js';
 import { codecLoaders } from './codec-loaders.js';
 import { DTYPES } from './metadata.js';
-import { parseShardIndex, shardIndexRange } from './shard.js';
+import { indexByteLength, parseShardIndex, shardIndexRange } from './shard.js';
 
 const product = (shape) => shape.reduce((a, b) => a * b, 1);
 
@@ -12,7 +12,7 @@ function defaultCodecLoader(name) {
 }
 
 /** One reusable array handle, with one index per shard. Logical cells always return (band,y,x) C-order. */
-export function createArrayReader(storage, path, readable, closeSignal) {
+export function createArrayReader(storage, path, readable, closeSignal, { wholeCells = false } = {}) {
   const codec = createCodecPipeline({
     dataType: storage.dtype,
     shape: storage.innerShape,
@@ -25,6 +25,8 @@ export function createArrayReader(storage, path, readable, closeSignal) {
   const rank = storage.shape.length;
   const indexShape = storage.sharded ? storage.shardShape.map((n, i) => n / storage.innerShape[i]) : null;
   const nIndex = indexShape && product(indexShape);
+  const shardIndex = (coords) => coords.reduce((n, coordinate, i) => n * indexShape[i] + coordinate % indexShape[i], 0);
+
   async function chunkBytes(coords, signal, priority, mutableIndexes) {
     const shardCoords = coords.map((n, i) => Math.floor(n / indexShape[i]));
     const key = `${path}/${storage.keyOf(shardCoords)}`;
@@ -53,7 +55,7 @@ export function createArrayReader(storage, path, readable, closeSignal) {
       sharedPriorities.delete(index.priority);
     }
     if (!entries) return undefined;
-    const linear = coords.reduce((n, coordinate, i) => n * indexShape[i] + coordinate % indexShape[i], 0);
+    const linear = shardIndex(coords);
     const offset = entries[2 * linear];
     if (offset < 0) return undefined;
     return readable.getRange(key, { offset, length: entries[2 * linear + 1] }, { signal, priority });
@@ -120,6 +122,21 @@ export function createArrayReader(storage, path, readable, closeSignal) {
     const end = rank === 4 ? [t + 1, nBand, spatial[0] + chunkHeight, spatial[1] + chunkWidth] : [t + 1, spatial[0] + chunkHeight, spatial[1] + chunkWidth];
     end.forEach((n, i) => { end[i] = Math.min(n, storage.shape[i]); });
     const out = new DTYPES[storage.dtype].Array((rank === 4 ? nBand : 1) * chunkHeight * chunkWidth).fill(storage.fillValue);
+    // The history profile splits one map cell into small packets. Displaying that whole cell
+    // needs its entire standard shard, while a point read still needs only its intersecting packets.
+    const wholeCell = wholeCells && storage.sharded && !storage.indexAtStart && storage.shardShape[0] === 1 &&
+      storage.shardShape[rank - 2] === chunkHeight && storage.shardShape[rank - 1] === chunkWidth &&
+      (rank === 3 || storage.shardShape[1] === nBand);
+    let whole;
+    let wholeIndex;
+    if (wholeCell) {
+      const coords = rank === 4 ? [t, 0, row, col] : [t, row, col];
+      const key = `${path}/${storage.keyOf(coords)}`;
+      whole = await readable.get(key, { signal, priority });
+      if (!whole) return { data: out, wireBytes: 0, estimatedWireBytes: 0 };
+      const payloadBytes = whole.length - indexByteLength(nIndex, storage.indexHasCrc);
+      wholeIndex = parseShardIndex(whole.subarray(Math.max(0, payloadBytes)), nIndex, storage.indexHasCrc, key, payloadBytes);
+    }
     // Copy float32 backing words. A scalar float read can quiet a signaling NaN.
     const float = storage.dtype === 'float32';
     const target = float ? new Uint32Array(out.buffer) : out;
@@ -129,12 +146,17 @@ export function createArrayReader(storage, path, readable, closeSignal) {
       for (let n = Math.floor(start[axis] / storage.innerShape[axis]); n <= Math.floor((end[axis] - 1) / storage.innerShape[axis]); n++) visit([...coords, n], axis + 1);
     };
     visit([], 0);
-    let wireBytes = 0;
-    let estimatedWireBytes = 0;
+    let wireBytes = whole?.length ?? 0;
+    let estimatedWireBytes = wireBytes;
     const mutableIndexes = new Map();
     await Promise.all(chunks.map(async (coords) => {
       signal.throwIfAborted();
       const read = async () => {
+        if (whole) {
+          const entry = shardIndex(coords) * 2;
+          const offset = wholeIndex[entry];
+          return decode(offset < 0 ? undefined : whole.subarray(offset, offset + wholeIndex[entry + 1]));
+        }
         if (!storage.sharded) return readUnsharded(coords, signal, priority);
         const bytes = await chunkBytes(coords, signal, priority, mutableIndexes);
         wireBytes += bytes?.length ?? 0;
@@ -144,7 +166,7 @@ export function createArrayReader(storage, path, readable, closeSignal) {
       let result;
       try { result = await read(); }
       catch (error) {
-        if (!storage.sharded || signal.aborted) throw error;
+        if (whole || !storage.sharded || signal.aborted) throw error;
         const shardKey = `${path}/${storage.keyOf(coords.map((n, i) => Math.floor(n / indexShape[i])))}`;
         indexes.delete(shardKey);
         mutableIndexes.delete(shardKey);
@@ -163,13 +185,17 @@ export function createArrayReader(storage, path, readable, closeSignal) {
       const hi = origin.map((n, i) => Math.min(n + storage.innerShape[i], end[i]));
       const data = decoded.data;
       const samples = float ? new Uint32Array(data.buffer, data.byteOffset, data.length) : data;
+      const yAxis = rank - 2, xAxis = rank - 1;
+      const xStep = decoded.stride[xAxis];
+      const width = hi[xAxis] - lo[xAxis];
+      const first = (t - origin[0]) * decoded.stride[0] + (lo[xAxis] - origin[xAxis]) * xStep;
       for (let b = rank === 4 ? lo[1] : 0; b < (rank === 4 ? hi[1] : 1); b++) {
-        for (let y = lo[rank - 2]; y < hi[rank - 2]; y++) {
-          for (let x = lo[rank - 1]; x < hi[rank - 1]; x++) {
-            const point = rank === 4 ? [t, b, y, x] : [t, y, x];
-            const source = point.reduce((n, coordinate, i) => n + (coordinate - origin[i]) * decoded.stride[i], 0);
-            target[b * chunkHeight * chunkWidth + (y - spatial[0]) * chunkWidth + x - spatial[1]] = samples[source];
-          }
+        const band = first + (rank === 4 ? (b - origin[1]) * decoded.stride[1] : 0);
+        for (let y = lo[yAxis]; y < hi[yAxis]; y++) {
+          const source = band + (y - origin[yAxis]) * decoded.stride[yAxis];
+          const dest = b * chunkHeight * chunkWidth + (y - spatial[0]) * chunkWidth + lo[xAxis] - spatial[1];
+          if (xStep === 1) target.set(samples.subarray(source, source + width), dest);
+          else for (let x = 0; x < width; x++) target[dest + x] = samples[source + x * xStep];
         }
       }
     }));

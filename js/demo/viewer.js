@@ -2,6 +2,8 @@
 // products on the GPU and shows decoded values on click. Opens ?store=<base url>.
 
 import { chunkKey, openStore, scrubCost } from '../chronozarr/decoder.js';
+import { HistoryIndexUnavailable, HistorySnapshotMismatch, openHistoryIndex } from '../chronozarr/history-index.js';
+import { anySignal, isAbort } from '../chronozarr/http.js';
 import { Machine } from '../chronozarr/machine.js';
 import { buildSeries, chartRange, gapFilledTimes, seriesPath, seriesSpecs, timeFromX, validAt, windowPixels, xFromTime } from './chart.js';
 import { ASSUMED_BANDWIDTH, COARSE_FRAME_BYTES, COARSE_MAX_OVERHEAD, STAGE_LEAD_LATENCY_MAX_MS, STAGE_LEAD_MAX_MS, ancestorCells, coarseLoopDrifted, coarseLoopSteps, extraOverviewLod, planCoarseStages, stageLatencyLeadMs, stageLeadMs } from './coarse.js';
@@ -258,6 +260,7 @@ class Viewer {
   #wasPlaying = false;
   #chart = null;
   #chartTimer = 0;
+  #history = null;
   #urlTimer = 0;
   #viewTiming = null;
   #movieMemo = null;
@@ -315,8 +318,10 @@ class Viewer {
    * until this one is.
    * @param {string} url
    * @param {{lod?:number, fetch?:typeof fetch, maxCacheBytes?:number, totalBytes?:number, workers?:number, camera?:{cx:number,cy:number,scale:number},
-   *   viewSearch?:string, store?:object, startTime?:(store:object, options:{signal:AbortSignal})=>Promise<number>}} [options]  `viewSearch`: a query string whose t, p, b, z, c parameters restore the view (see permalink.js).
+   *   viewSearch?:string, store?:object, history?:{indexUrl:string,manifestSha256:string},
+   *   startTime?:(store:object, options:{signal:AbortSignal})=>Promise<number>}} [options]  `viewSearch`: a query string whose t, p, b, z, c parameters restore the view (see permalink.js).
    *   `store`: a store the caller has opened and checked (open-store.js); it is used as is, with no second read.
+   *   `history`: a trusted index and manifest digest for the immutable store at `url`.
    *   `startTime`: where to start in time when `viewSearch` names no timestep (start-time.js); without it, the first timestep.
    *   Its signal cancels startup reads when another open takes over.
    */
@@ -426,6 +431,8 @@ class Viewer {
     prepareMovieCache(store, this.renderer.limits.maxSize);
     this.#configurePool(store);
     this.store = store;
+    const rootBytes = options.history && store.historyRootBytes;
+    this.#history = rootBytes ? { ...options.history, rootBytes, storeUrl: store.url, fetcher: options.fetch } : null;
     store.evictionScore = (entry) => this.#storeScore(entry);
     this.bands = normalizeBands(store.attrs.bands);
     this.dtype = store.dtype;
@@ -500,6 +507,7 @@ class Viewer {
     this.#wave = null;
     this.#prefetchAbort = null;
     this.#chart = null;
+    this.#history = null;
     clearTimeout(this.#contrastJob?.retryTimer);
     this.#contrastJob = null;
     // Detach before pausing so the playback callback cannot publish status or queue work during teardown.
@@ -676,6 +684,7 @@ class Viewer {
 
   /** A manual step of `distance` timesteps: it counts toward the scrub speed, and the scrub ends SCRUB_WINDOW_MS after the last one. */
   #noteScrubStep(distance) {
+    this.#interruptIndexedChart();
     this.#scrub.note(performance.now(), distance);
     clearTimeout(this.#scrubTimer);
     this.#scrubTimer = setTimeout(() => this.endScrub(), SCRUB_WINDOW_MS);
@@ -1002,7 +1011,9 @@ class Viewer {
     this.#linear = { range: null, manual: false };
     this.#channelRanges = null;
     this.#updateProductUi();
-    this.#renderChart();
+    const chart = this.#chart;
+    if (chart?.history && this.#chartNeedsWindow()) this.#startChart({ ...chart.cell, ...chart.pixel });
+    else this.#renderChart();
     this.#dirty = true;
     this.requestRender();
     this.#scheduleUrlSync();
@@ -2695,18 +2706,30 @@ class Viewer {
 
   // ---- chart of the clicked pixel over time ----
 
+  #chartNeedsWindow() {
+    return seriesSpecs(this.products[this.productIndex], this.bands, this.bandChoice).some((spec) => spec.window > 0);
+  }
+
+  #interruptIndexedChart() {
+    const indexed = this.#chart?.indexedRead;
+    if (indexed) queueMicrotask(() => indexed.abort());
+  }
+
   /** A new click: forget the old chart, read what is cached, then fetch the rest of the cell's timesteps. */
   #startChart({ lod, row, col, x, y }) {
     this.#clearChart();
     const { width, height } = this.store.cellExtent(lod, row, col);
+    const history = lod === 0 && !this.#chartNeedsWindow() ? this.#history : null;
     const chart = {
       cell: { lod, row, col },
       pixel: { x, y },
-      window: windowPixels(x, y, width, height, 1),
+      window: windowPixels(x, y, width, height, history ? 0 : 1),
+      history,
       readings: new Array(this.store.times.length).fill(undefined),
       // Observations behind the pixel per timestep (undefined = not loaded, null = unreadable); null without a coverage variable.
       coverage: this.store.hasCoverage ? new Array(this.store.times.length).fill(undefined) : null,
       controller: new AbortController(),
+      indexedRead: null,
       failed: 0,
       done: false,
       hover: null,
@@ -2732,6 +2755,30 @@ class Viewer {
     // Timesteps still missing their values or (with a coverage variable) their coverage, nearest to the one on screen first.
     const missing = chart.readings.flatMap((_, t) => (chartHolds(chart, t) ? [] : [t])).sort((a, b) => Math.abs(a - this.t) - Math.abs(b - this.t));
     const { signal } = chart.controller;
+    if (chart.history && !this.#playing && this.#scrubTimer === 0) {
+      const dates = missing.filter((t) => !chart.readings[t]);
+      if (dates.length) {
+        const indexed = new AbortController();
+        chart.indexedRead = indexed;
+        try {
+          await this.#readIndexedChart(chart, dates, anySignal([signal, indexed.signal]));
+        } catch (error) {
+          if (signal.aborted) return;
+          const interrupted = indexed.signal.aborted && isAbort(error);
+          if (!interrupted && !(error instanceof HistoryIndexUnavailable)) {
+            chart.failed = dates.filter((t) => !chart.readings[t]).length;
+            chart.done = true;
+            this.#renderChart();
+            const title = error instanceof HistorySnapshotMismatch ? 'Pixel history could not be verified' : 'Pixel history load failed';
+            this.#showError(title, redactText(error?.message ?? error), { toast: true, code: 'chunk_load_failed' });
+            return;
+          }
+          if (!interrupted) console.warn('Pixel history index unavailable:', redactText(error?.message ?? error));
+        } finally {
+          chart.indexedRead = null;
+        }
+      }
+    }
     for (let next = 0; next < missing.length; ) {
       const size = await this.#chartBatchSize(chart, missing.slice(next));
       if (size === 0 || signal.aborted) return;
@@ -2762,6 +2809,28 @@ class Viewer {
     }
     chart.done = true;
     this.#renderChart();
+  }
+
+  async #readIndexedChart(chart, dates, signal) {
+    const { store } = this;
+    const { row, col } = chart.cell;
+    const { width, height, nBand, chunkWidth, chunkHeight } = store.level(0);
+    const index = await openHistoryIndex({ ...chart.history, signal });
+    signal.throwIfAborted();
+    if (index.width !== width || index.height !== height || index.nBand !== nBand ||
+        index.nTime !== chart.readings.length || index.dtype !== store.dtype || index.hasMask !== store.hasMask) {
+      throw new HistorySnapshotMismatch('The history index does not describe the open store');
+    }
+    const x = col * chunkWidth + chart.pixel.x;
+    const y = row * chunkHeight + chart.pixel.y;
+    const bands = Array.from({ length: nBand }, (_, i) => i);
+    await index.read(x, y, bands, dates, {
+      signal,
+      onDate: (t, values, validity) => {
+        chart.readings[t] ??= { pixels: [values], ...(validity === null ? {} : { valid: [validity !== 0] }) };
+        this.#scheduleChartRender();
+      },
+    });
   }
 
   /**
@@ -3189,6 +3258,7 @@ class Viewer {
     const playback = this.store ? this.#playback : null;
     const playing = playback?.playing ?? false;
     if (playback && playing !== this.#wasPlaying) {
+      if (playing) this.#interruptIndexedChart();
       this.requestRender();
       this.#scheduleUrlSync();
     }
@@ -3406,7 +3476,21 @@ async function loadCatalog(fetchEarly) {
   if (response.status === 404) return [];
   if (!response.ok) throw new Error(`catalog.json: HTTP ${response.status}`);
   const entries = await response.json();
-  return entries.map(({ name, url: storeUrl }) => ({ name, url: new URL(storeUrl, url).href }));
+  return entries.map(({ name, url: storeUrl, history }) => {
+    const entry = { name, url: new URL(storeUrl, url).href };
+    if (typeof history?.indexUrl === 'string' && typeof history.manifestSha256 === 'string' &&
+        /^[a-f0-9]{64}$/.test(history.manifestSha256)) {
+      try {
+        const indexUrl = new URL(history.indexUrl, url);
+        if (['https:', 'http:'].includes(indexUrl.protocol) && !indexUrl.username && !indexUrl.password) {
+          entry.history = { indexUrl: indexUrl.href, manifestSha256: history.manifestSha256 };
+        }
+      } catch {
+        // An invalid optional index address leaves the ordinary store usable.
+      }
+    }
+    return entry;
+  });
 }
 
 async function main() {
@@ -3466,7 +3550,7 @@ async function main() {
     const optionFor = (value) => [...select.options].find((option) => option.value === value);
     // Labels and logs carry the address without a login or signed query (redact.js); the option's value is the URL to read.
     const opening = viewer
-      .loadStore(url, { viewSearch, store, startTime, fetch: fetchEarly })
+      .loadStore(url, { viewSearch, store, startTime, fetch: fetchEarly, history: catalog.find((entry) => entry.url === url)?.history })
       .then((result) => {
         if (window.chronozarr.ready !== opening) return null;
         $('copy-link').disabled = !viewer.shareUrl;
