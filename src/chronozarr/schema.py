@@ -47,6 +47,10 @@ SPEC_VERSIONS = (SPEC_VERSION, SPEC_VERSION_ANY_CRS)  # what writers write
 _PATCH_VERSION_RE = re.compile(r"^0\.[34]\.\d+$")
 VARIABLE = "data"
 MASK_VARIABLE = "mask"
+STORAGE_PROFILE_ATTR = "chronozarr_storage_profile"
+HISTORY_PROFILE = "exact-pixel-history-v1"
+HISTORY_PACKET_SIZE = 32
+HISTORY_BASE_SHARD_TIME_ATTR = "chronozarr_base_shard_time"
 COVERAGE_VARIABLE = "coverage"
 VOLATILITY_PATH = "volatility"
 NODATA = 0
@@ -1081,6 +1085,7 @@ class _LevelState:
     cs: int | None = None
     shard_time: int | None = None
     sharded: bool | None = None
+    history: bool = False
     dtype: str | None = None
     crs: Crs | None = None
     found: Findings = field(default_factory=Findings)
@@ -1106,7 +1111,13 @@ def _check_crs_attr(
 
 
 def _check_layout(
-    array: zarr.Array, name: str, lead: tuple[int, ...], cs: int, state: _LevelState
+    array: zarr.Array,
+    name: str,
+    lead: tuple[int, ...],
+    cs: int,
+    state: _LevelState,
+    *,
+    history: bool = False,
 ) -> None:
     """Chunks (1, *lead, cs, cs) and, if sharded, shards (shard_time, *lead, cs, cs).
 
@@ -1122,6 +1133,24 @@ def _check_layout(
         "configuration": {"separator": "/"},
     }:
         must(name, "chunk keys must use default slash encoding")
+    if history:
+        packet = HISTORY_PACKET_SIZE
+        chunks = (1, *((1,) if lead else ()), packet, packet)
+        shards = (1, *lead, cs, cs)
+        if tuple(array.chunks) != chunks or array.shards != shards:
+            must(name, f"history profile requires chunks {chunks} and shards {shards}")
+        codecs = metadata.get("codecs", [])
+        config = codecs[0].get("configuration", {}) if len(codecs) == 1 else {}
+        if (
+            _codec_names(array) != ["bytes", "zstd"]
+            or config.get("index_location", "end") != "end"
+            or [codec.get("name") for codec in config.get("index_codecs", [])]
+            != ["bytes", "crc32c"]
+        ):
+            must(name, "history profile requires Zstd and an end-located CRC32C shard index")
+        if not packet <= cs <= 512 or cs % packet:
+            must(name, f"history profile requires a shard edge divisible by {packet}, up to 512")
+        return
     chunks = (1, *lead, cs, cs)
     if tuple(array.chunks) != chunks:
         must(name, f"chunks must be {chunks}, got {tuple(array.chunks)}")
@@ -1151,6 +1180,8 @@ def _check_plane(
     state: _LevelState,
     prefix: str,
     problems: list[str],
+    *,
+    history: bool = False,
 ) -> None:
     """A mask or coverage variable: uint8 (time, y, x), chunked like the data array."""
     where = f"{prefix}/{variable}"
@@ -1165,7 +1196,7 @@ def _check_plane(
     if tuple(array.shape) != shape:
         problems.append(f"{where}: shape must be {shape}, got {tuple(array.shape)}")
         return
-    _check_layout(array, where, (), cs, state)
+    _check_layout(array, where, (), cs, state, history=history)
     if array.fill_value != 0:
         problems.append(f"{where}: fill_value must be 0, got {array.fill_value}")
     _check_crs_attr(array.attrs.asdict(), crs, where, problems)
@@ -1204,14 +1235,24 @@ def _check_data_array(
         expected = (math.ceil(base_shape[0] / 2**index), math.ceil(base_shape[1] / 2**index))
         if (height, width) != expected:
             problems.append(f"{where}: spatial shape {(height, width)} should be {expected}")
-    if index == 0:
+    history = index == 0 and data.attrs.get(STORAGE_PROFILE_ATTR) == HISTORY_PROFILE
+    if history:
+        # The source cell and overview layout survives the native packet repack.
+        shard_time = data.attrs.get(HISTORY_BASE_SHARD_TIME_ATTR)
+        if shard_time is not None and (type(shard_time) is not int or shard_time < 1):
+            state.found.must(where, "invalid base shard time on history profile")
+            shard_time = None
+        state.sharded = shard_time is not None
+        state.shard_time = shard_time
+        state.cs = int((data.shards or data.chunks)[-1])
+    elif index == 0:
         state.sharded = data.shards is not None
         state.shard_time = data.shards[0] if data.shards is not None else None
     if state.cs is None:
         state.cs = int(data.chunks[2])  # the cell size is the chunk size of the first level read
     if state.cs < 2 or state.cs % 2:
         state.found.must(where, "cell size must be positive and even")
-    _check_layout(data, where, (n_band,), state.cs, state)
+    _check_layout(data, where, (n_band,), state.cs, state, history=history)
     names = _codec_names(data)
     if len(names) != 2 or names[0] != "bytes" or names[1] not in CODECS:
         problems.append(f"{where}: codecs must be bytes plus one of {list(CODECS)}, got {names}")
@@ -1373,6 +1414,9 @@ def _check_level(
         return
 
     data = members[meta.variable]
+    history = index == 0 and data.attrs.get(STORAGE_PROFILE_ATTR) == HISTORY_PROFILE
+    if index == 0 and history != state.history:
+        problems.append("level 0: the root and data array must declare the same history profile")
     where = f"{prefix}/data"
     if index == 0:
         with suppress(SchemaError):  # `_check_spatial` reports why the CRS cannot be read
@@ -1397,6 +1441,7 @@ def _check_level(
                 state,
                 prefix,
                 problems,
+                history=history and variable == meta.mask_variable,
             )
 
     a = data.attrs.asdict()
@@ -1451,7 +1496,8 @@ def _check_level(
     for variable in (meta.mask_variable, meta.coverage_variable):
         if variable is not None and variable in group:
             plane = get_array(group, variable, prefix)
-            if _compression_config(plane) != _compression_config(data):
+            must_match = not history or variable == meta.mask_variable
+            if must_match and _compression_config(plane) != _compression_config(data):
                 problems.append(f"{prefix}/{variable}: compression differs from data")
             if variable == meta.mask_variable and not _mask_is_binary(plane):
                 problems.append(f"{prefix}/{variable}: mask must contain only 0 and 1")
@@ -1504,13 +1550,16 @@ def _check_levels_attr(root: zarr.Group, attrs: RootAttrs, problems: list[str]) 
             problems.append(f"{where}: transform differs from the level group's")
         if not math.isclose(summary.resolution, level_attrs.resolution):
             problems.append(f"{where}: resolution differs from the level group's")
+        shape = data.chunks
+        if dataset.path == "0" and data.attrs.get(STORAGE_PROFILE_ATTR) == HISTORY_PROFILE:
+            shape = data.shards or shape
         if tuple(data.shape) != summary.shape:
             problems.append(
                 f"{where}: shape {list(summary.shape)} differs from {list(data.shape)}"
             )
         elif summary.grid != (
-            math.ceil(summary.shape[2] / data.chunks[2]),
-            math.ceil(summary.shape[3] / data.chunks[3]),
+            math.ceil(summary.shape[2] / shape[2]),
+            math.ceil(summary.shape[3] / shape[3]),
         ):
             problems.append(f"{where}: grid {list(summary.grid)} does not match shape and chunks")
 
@@ -1662,7 +1711,9 @@ def _validate_into(store: Any, problems: list[str], notes: list[str]) -> str | N
         manifest = sync(root.store.get("zarr.json", default_buffer_prototype()))
         if manifest is not None:
             check_extensions(json.loads(manifest.to_bytes()))
-        attrs = read_root_attrs(root.attrs.asdict(), state.found)
+        root_attrs = root.attrs.asdict()
+        state.history = root_attrs.get(STORAGE_PROFILE_ATTR) == HISTORY_PROFILE
+        attrs = read_root_attrs(root_attrs, state.found)
     except ValueError as exc:
         problems.append(str(exc))
         return None

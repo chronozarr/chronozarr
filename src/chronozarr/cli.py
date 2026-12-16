@@ -552,6 +552,19 @@ def append_command(
     )
 
 
+@main.command("prepare-history")
+@click.argument("source", type=click.Path(path_type=Path))
+@click.argument("output", type=click.Path(path_type=Path))
+def prepare_history_command(source: Path, output: Path) -> None:
+    """Prepare a new immutable snapshot with an optional exact pixel history index."""
+    from chronozarr.history import prepare_history
+
+    with _command_errors():
+        digest = prepare_history(source, output)
+    click.echo(f"Wrote Zarr to {output / 'store.zarr'} and the index to {output / 'history'}.")
+    click.echo(f"History manifest SHA-256 {digest}")
+
+
 @main.command("validate")
 @click.argument("store")
 def validate_command(store: str) -> None:

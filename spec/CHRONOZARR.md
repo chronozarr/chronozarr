@@ -94,6 +94,25 @@ At level `k`, cell `(r,c)` is the spatial slice `[r*cs:(r+1)*cs, c*cs:(c+1)*cs]`
 
 Writers SHOULD store every chunk of the data, mask and coverage arrays, all-fill chunks included, and with sharding every shard, although Z and I let them omit one. A reader requests each chunk of the cells it shows. An absent key costs a request that ends in 404, which browsers log as an error, and a CDN that does not cache 404 answers passes every such request to the origin. Readers MUST still read an absent chunk or shard as `fill_value`, as Z and I define, because other writers and earlier stores omit them. An append does not write the chunks of existing timesteps (§8.3), so an absent one stays absent.
 
+#### Optional exact pixel history snapshots
+
+A snapshot using `exact-pixel-history-v1` declares that value as
+`chronozarr_storage_profile` on the root and the native data array. For that
+profile, the native data array uses shards `[1,n_band,cs,cs]` and inner chunks
+`[1,1,32,32]`. If a validity mask is declared, its native shards are
+`[1,cs,cs]` with inner chunks `[1,32,32]`. These native arrays use the
+standard end-located sharding index with CRC32C and independent Zstd chunks.
+They may omit all-fill chunks. Derive the logical cell edge `cs` from the
+native shard's spatial dimensions. It is a multiple of 32 and at most 512.
+The native coverage array and all overview arrays keep the source layout.
+
+An indexed generation is immutable. The standard Zarr arrays define the values
+and validity. An optional separate index can locate a packet in those arrays.
+Prepare a fresh generation from the source after appends or corrections. Keep
+previous generations readable for the lifetime of pinned sessions. The
+[hosting requirements](../docs/hosting-requirements.md#qualify-an-exact-history-host)
+describe qualification of the index's publication and range contract.
+
 ### 2.2 Coordinates and dimensions
 
 | Coordinate | Dtype / contents | Requirements |

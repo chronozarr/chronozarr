@@ -294,6 +294,12 @@ def plan_update(plan: PublishPlan, adapter: StorageAdapter) -> UpdatePlan:
         raise PublishError(f"{root_key} was listed and then could not be read; run it again.")
     hosted_document = _read_json(raw, f"{dest.uri}/zarr.json")
     local_document = _read_json((plan.store / "zarr.json").read_bytes(), f"{plan.store}/zarr.json")
+    if any(
+        doc.get("attributes", {}).get(schema.STORAGE_PROFILE_ATTR) == schema.HISTORY_PROFILE
+        for doc in (hosted_document, local_document)
+        if isinstance(doc.get("attributes"), dict)
+    ):
+        raise PublishError("publish an exact pixel-history snapshot to a new, immutable prefix")
     hosted = _chronozarr_block(hosted_document, f"{dest.uri}/zarr.json")
     local = _chronozarr_block(local_document, f"{plan.store}/zarr.json")
 

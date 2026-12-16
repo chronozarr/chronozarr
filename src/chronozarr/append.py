@@ -118,6 +118,8 @@ def _open_target(store: str | Path) -> _Target:
             "If an earlier append was interrupted, restore the store from its published copy."
         )
     root = zarr.open_group(path, mode="r+", zarr_format=3, use_consolidated=False)
+    if root.attrs.get(schema.STORAGE_PROFILE_ATTR) == schema.HISTORY_PROFILE:
+        raise ValueError("append to the source store and prepare a new pixel-history snapshot")
     parsed = schema.parse_root_attrs(root.attrs.asdict())
     meta = parsed.chronozarr
     groups = [schema.get_group(root, d.path, "store") for d in parsed.datasets]

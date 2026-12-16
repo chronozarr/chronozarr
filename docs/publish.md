@@ -158,6 +158,62 @@ Cache headers follow the [cache classes](append.md#cache-classes). Every `zarr.j
 - Behind CloudFront, CORS comes from the response headers policy ([Amazon S3 with CloudFront](hosting-providers.md#amazon-s3-with-cloudfront)). The bucket's CORS rules are not what the checks see.
 - The command never changes a bucket's public access settings, bucket policy, IAM bindings, custom domains or cache rules. Setting CORS does not make private objects readable.
 
+## Exact pixel history snapshots
+
+The `exact-pixel-history-v1` storage profile is for native-resolution, single-pixel
+time series. Prepare it explicitly from a local store with a cell edge that is a
+multiple of 32 pixels and at most 512 pixels.
+
+```sh
+chronozarr prepare-history my_store snapshots/2026-12-10
+```
+
+The command creates a new directory containing `store.zarr` and a separate
+`history` directory. The ordinary Zarr v3 arrays in `store.zarr` are authoritative
+and can be read with Zarr or xarray. The native values and validity use standard
+Zarr shards with 32 × 32 Zstd chunks. The index stores byte ranges in 16-date
+pages and keeps a receipt for each spatial shard location. It does not duplicate
+raster samples. Append, correct values, or change band roles in the source store,
+then prepare a new snapshot at a fresh path. Finish direct Zarr writes before
+preparing the snapshot. For a sharded source, regenerate the source from the
+corrected data if a direct edit invalidated its shard-length hints.
+
+The JavaScript `chronozarr/history` export provides the opt-in point read. For
+local testing, use the printed manifest digest. For a hosted snapshot, get the
+digest of the final, provider-bound manifest from trusted publication configuration.
+
+```js
+import { readPixelHistory } from 'chronozarr/history';
+
+const { values, validity } = await readPixelHistory(storeUrl, x, y, {
+  indexUrl, manifestSha256, bands: [0, 2], dates: [3, 0, 1],
+});
+```
+
+`x` and `y` are zero-based native pixel offsets. `values` is a typed array of
+stored samples in date-major order. `validity` carries the mask value for each
+requested date, or is `null` for a store without a separate mask. Bands and dates
+default to all bands and all dates, in store order. With the index options
+omitted, the method reads the ordinary Zarr arrays.
+
+When supplying an index, use the immutable URL of that exact generation for
+`storeUrl`. The index binds the root and array metadata to the published
+snapshot. A range is accepted only with the pinned strong ETag and the exact byte
+interval and object length. When the range cannot be verified, the reader can
+check the whole object's SHA-256 and recover the same Zarr packet. An unavailable
+index can fall back to the ordinary arrays at the same immutable URL.
+
+The local preparation step works offline. Before serving accelerated histories,
+[qualify the publishing contract](hosting-requirements.md#qualify-an-exact-history-host)
+on a private fixture. Use fresh generation prefixes.
+
+In a hosted viewer catalog, set the entry's `url` to the immutable
+`store.zarr` URL. Add `history.indexUrl` for its history directory and
+`history.manifestSha256` for the verified manifest digest. The viewer checks
+the manifest against the root it opened and uses the index for native
+single-pixel charts. Overview charts and the 3×3 water-fraction calculation
+read the Zarr cells. Use the canonical Zarr URL in shared links.
+
 ## Next
 
 - [Append timesteps](append.md) to a published store, then `publish --update`.

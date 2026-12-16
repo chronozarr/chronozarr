@@ -117,6 +117,45 @@ A reader that finds the root then finds a complete store.
 
 Do not request the final URL before phase 3 ends. A CDN caches a `404` for seconds to minutes. A cached `404` on the root `zarr.json` makes a finished store look absent.
 
+## Qualify an exact history host
+
+Use a dedicated private object prefix and an authenticated HTTPS read route.
+Use fixture-scoped credentials that can create and read objects and conditionally
+update one pointer. For cross-origin browser reads, allow `Range` and
+`If-Match`, expose `Content-Range`, `ETag`, and `Content-Encoding`, and serve
+identity-encoded bytes. Test the intended CDN route as well as the origin.
+
+1. Prepare a fixture with at least 17 dates, a spatial edge, a sparse shard,
+   and a separate validity mask. Write standard Zarr and index page objects to
+   a new generation prefix using create-only puts. Repeat a put at the same
+   key and confirm that the provider rejects it.
+2. Read complete native shards and index pages from the browser-facing route.
+   Compare their bytes to the local SHA-256 and lengths before binding the
+   returned strong ETags. Use
+   `chronozarr.history.build_history_index(store, output, validators=bindings)`
+   to build the final receipts and manifest in a fresh directory. Each binding
+   maps a SHA-256 hex string to `[byteLength, quotedETag]`. If identical bytes
+   receive different tags across keys, omit that binding and verify the whole
+   object on reads. Publish the final receipts and manifest create-only and
+   record the final manifest digest.
+3. Check cold and warm reads from both routes. A valid range returns the pinned
+   ETag, status 206, exact byte interval, and total length. Repeat with a stale
+   ETag, wrong interval, missing or weak ETag, and ignored Range. Compare
+   every returned value and validity bit to ordinary Zarr. Changed canonical
+   bytes must fail verification.
+4. Stage two successors from the same published generation, one with an append
+   and one with a historical correction. Have both writers conditionally
+   replace the latest pointer using its previous ETag. Exactly one replacement
+   must commit. Readers pin a generation URL and its manifest digest before
+   reading. Check that readers opening during the race see a complete old or
+   new snapshot and that an already pinned reader retains its original values.
+5. Check the old generation again after the pointer changes and after the
+   longest cache interval in the fixture. Set retention to cover the supported
+   lifetime of pinned sessions before enabling the profile for users.
+
+See [R2 conditional operations](https://developers.cloudflare.com/r2/api/s3/conditional-operations/)
+or [S3 conditional writes](https://docs.aws.amazon.com/AmazonS3/latest/userguide/conditional-writes.html).
+
 ## Pitfalls
 
 ### Compression in front of the store

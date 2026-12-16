@@ -30,6 +30,7 @@
   },
   "exports": {
     ".": "./chronozarr/decoder.js",
+    "./history": "./chronozarr/history.js",
     "./maplibre": "./maplibre/layer.js",
     "./decode-worker": "./chronozarr/decode-worker.js",
     "./package.json": "./package.json",
