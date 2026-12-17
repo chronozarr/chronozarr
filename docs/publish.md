@@ -211,8 +211,36 @@ In a hosted viewer catalog, set the entry's `url` to the immutable
 `store.zarr` URL. Add `history.indexUrl` for its history directory and
 `history.manifestSha256` for the verified manifest digest. The viewer checks
 the manifest against the root it opened and uses the index for native
-single-pixel charts. Overview charts and the 3×3 water-fraction calculation
-read the Zarr cells. Use the canonical Zarr URL in shared links.
+single-pixel charts. The 3×3 water-fraction calculation reads the Zarr cells.
+Use the canonical Zarr URL in shared links.
+
+### Exact overview histories
+
+To accelerate single-pixel charts at overview zooms, build a separate index for
+the existing immutable Zarr generation. Select individual levels with `--level`
+or omit it to index all overview levels.
+
+```sh
+chronozarr prepare-overview-history snapshots/2026-12-10/store.zarr overview-history \
+  --store-url https://data.example.org/snapshots/2026-12-10/store.zarr/ --level 2
+```
+
+The command packs the stored overview values, validity, and observation counts
+into 32 × 32 Zstd packets spanning up to 16 dates. The index keeps a receipt
+for each spatial region and a directory for each 16-date page. It stores a
+second copy of the selected overview values. The viewer verifies the SHA-256 of
+the manifest, directories, and full packets. It reads the canonical overview
+cells if the index or a packet is unavailable or fails verification.
+
+Set the catalog entry's `overviewHistory.indexUrl` to the published index
+directory and `overviewHistory.manifestSha256` to the printed digest. Pair it
+with the same `url` used to build it. Use a queryless canonical URL with the
+generation identity in its path. For authenticated reads, apply credentials
+through the reader's fetch implementation. After an append or a historical
+correction, use a fresh generation URL and build a new index.
+
+[Qualify the overview publishing contract](hosting-requirements.md#qualify-an-overview-history-host)
+before switching the catalog.
 
 ## Next
 

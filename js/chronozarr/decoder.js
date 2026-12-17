@@ -196,6 +196,7 @@ function spawnDecodeWorker() {
  * @param {typeof fetch} [options.fetch]   fetch implementation (default: globalThis.fetch at call time).
  * @param {AbortSignal} [options.signal] cancels opening metadata reads; after opening, use per-read signals or close().
  * @param {object} [options.store]         a zarrita AsyncReadable to use instead of HTTP.
+ * @param {boolean} [options.retainHistoryRoot] retain the root bytes for an external overview history index.
  * @param {number} [options.totalBytes]    cap on decoded plus compressed chunk bytes (default: see defaultTotalBytes). Naming both
  *   tier budgets below without this makes their sum the cap; naming one raises the default cap to it if it is larger.
  * @param {number} [options.decodedBytes]  ceiling on the decoded tier (default: none beyond the cap). `maxCacheBytes` is the same setting.
@@ -328,6 +329,7 @@ export async function openStore(baseUrl, options = {}) {
       names,
       levelMirror: cz.levels ?? null,
       rootBytes,
+      retainHistoryRoot: options.retainHistoryRoot,
       transform,
       crs: geometry[0],
       dataMetas,
@@ -415,7 +417,7 @@ export class ChronoStore {
   /** Called with {type:'chunk', key, background, requestedAt, fetchedAt, decodedAt, bytes} per loaded chunk. */
   probe = null;
 
-  constructor({ url, cz, notes, datasets, names, levelMirror, rootBytes, transform, crs, dataMetas, storage, specs, readable, decoder, network, bandwidth, limiter, clock, budgets, policy }) {
+  constructor({ url, cz, notes, datasets, names, levelMirror, rootBytes, retainHistoryRoot, transform, crs, dataMetas, storage, specs, readable, decoder, network, bandwidth, limiter, clock, budgets, policy }) {
     this.url = url;
     this.variable = names.data;
     this.notes = notes;
@@ -453,7 +455,7 @@ export class ChronoStore {
     // the original spatial cell size across the pyramid.
     const native = storage.data[0];
     const indexed = dataMetas[0].attributes?.chronozarr_storage_profile === 'exact-pixel-history-v1';
-    if (indexed) this.#historyRootBytes = rootBytes.slice();
+    if (indexed || retainHistoryRoot) this.#historyRootBytes = rootBytes.slice();
     const cellShape = indexed && native.sharded ? native.shardShape : native.innerShape;
     this.levels = dataMetas.map((meta, lod) => {
       const [levelTime, nBand, height, width] = meta.shape;
