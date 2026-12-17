@@ -34,6 +34,29 @@ function server(files, log, inject = () => {}) {
 
 const open = (f, log = [], inject) => openHistoryIndex({ ...f.args, fetcher: server(f.files, log, inject) });
 
+test('a cross-origin browser range still requires the pinned response ETag', async (t) => {
+  const location = Object.getOwnPropertyDescriptor(globalThis, 'location');
+  Object.defineProperty(globalThis, 'location', { configurable: true, value: new URL('https://viewer.example/') });
+  t.after(() => {
+    if (location) Object.defineProperty(globalThis, 'location', location);
+    else delete globalThis.location;
+  });
+
+  const f = await fixture('uint16', false);
+  const path = f.storePath + '/0/data/c/0/0/0/1';
+  const log = [];
+  const index = await open(f, log, ({ path: key, range, bytes, headers }) => {
+    if (key === path && range) {
+      headers.set('ETag', '"stale"');
+      return new Response(bytes, { status: 206, headers });
+    }
+  });
+  const { values } = await index.read(x, y, [0], [0]);
+  assert.deepEqual([...values], [f.value(0, 0)]);
+  assert.deepEqual(log.filter((read) => read.path === path).map(({ range, ifMatch }) => [Boolean(range), ifMatch]),
+    [[true, null], [false, null]], 'a stale simple range falls back to the pinned whole object');
+});
+
 test('a history manifest is checked against the root that the viewer opened', async () => {
   const f = await fixture();
   const rootBytes = f.files.get(f.storePath + '/zarr.json');
