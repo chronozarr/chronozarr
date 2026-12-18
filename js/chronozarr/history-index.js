@@ -1,11 +1,14 @@
 // Optional, snapshot-pinned reads of the ordinary Zarr packets for one level-0 pixel.
 import { codecLoaders } from './codec-loaders.js';
-import { isAbort } from './http.js';
+import { anySignal, isAbort } from './http.js';
 import { decodeSpec, DTYPES, parseRoot, parseStorage } from './metadata.js';
 import { MainThreadDecoder } from './pool.js';
 import { indexByteLength, parseShardIndex } from './shard.js';
 
 const PROFILE = 'exact-pixel-history-v1';
+const OVERVIEW_PROFILE = 'overview-pixel-history-v1';
+const OVERVIEW_TILE = 512;
+const OVERVIEW_REQUEST_TIMEOUT_MS = 10_000;
 const PAGE_DATES = 16;
 const PACKET_EDGE = 32;
 const PAIR_BYTES = 16;
@@ -422,4 +425,121 @@ export async function openHistoryIndex({ storeUrl, indexUrl, manifestSha256, fet
   }
 
   return { width, height, nTime, nBand, dtype, hasMask, read };
+}
+
+function generationPath(input) {
+  const url = new URL(input);
+  if (url.search || url.hash) throw new Error('The overview history needs a path-versioned store URL');
+  return directoryUrl(url)('').href;
+}
+
+/** Read exact single-pixel histories at the displayed overview level. */
+export async function readOverviewHistory({
+  storeUrl, indexUrl, manifestSha256, rootBytes, fetcher = fetch, signal,
+  level: { lod, width, height, nBand, nTime }, dtype, hasMask, hasCoverage, x, y, dates, onDate,
+}) {
+  if (lod < 1 || !Object.hasOwn(DTYPES, dtype) || !digest(manifestSha256) || !rootBytes ||
+      !Number.isInteger(x) || !Number.isInteger(y) || x < 0 || x >= width || y < 0 || y >= height ||
+      dates.some((t) => !Number.isInteger(t) || t < 0 || t >= nTime)) {
+    throw new HistoryIndexUnavailable('Invalid overview history request');
+  }
+  if (!dates.length) return;
+  try {
+    const index = directoryUrl(indexUrl);
+    const { whole } = transport(fetcher);
+    const read = async (path, expected, length) => {
+      const timeout = AbortSignal.timeout(OVERVIEW_REQUEST_TIMEOUT_MS);
+      const requestSignal = signal ? anySignal([signal, timeout]) : timeout;
+      try {
+        return await whole(index(path), expected, length, requestSignal);
+      } catch (error) {
+        // A response body can report AbortError even when the request timed out.
+        requestSignal.throwIfAborted();
+        throw error;
+      }
+    };
+    const readObject = (ref) => {
+      if (!objectRef(ref)) throw new Error('Invalid overview history object');
+      return read('objects/' + ref[0], ref[0], ref[1]);
+    };
+    const manifest = parseJson(await read('manifest.json', manifestSha256));
+    const layout = manifest?.levels?.[lod];
+    if (manifest?.profile !== OVERVIEW_PROFILE || !digest(manifest.root) ||
+        generationPath(manifest.storeUrl) !== generationPath(storeUrl) ||
+        !await matchesDigest(rootBytes, manifest.root) ||
+        !sameShape(layout?.shape, [nTime, nBand, height, width]) || layout.dtype !== dtype ||
+        layout.mask !== hasMask || layout.coverage !== hasCoverage) {
+      throw new Error('The overview index does not describe the open store and level');
+    }
+
+    const row = Math.floor(y / OVERVIEW_TILE);
+    const col = Math.floor(x / OVERVIEW_TILE);
+    const tile = parseJson(await readObject(layout.tiles[row + '/' + col]));
+    if (!sameShape(tile?.tile, [lod, row, col]) || !Array.isArray(tile.pages) ||
+        tile.pages.length !== Math.ceil(nTime / PAGE_DATES)) {
+      throw new Error('Invalid overview history tile');
+    }
+    const tileWidth = Math.min(OVERVIEW_TILE, width - col * OVERVIEW_TILE);
+    const tileHeight = Math.min(OVERVIEW_TILE, height - row * OVERVIEW_TILE);
+    const blockCols = Math.ceil(tileWidth / PACKET_EDGE);
+    const blockRows = Math.ceil(tileHeight / PACKET_EDGE);
+    const blockCol = Math.floor(x % OVERVIEW_TILE / PACKET_EDGE);
+    const blockRow = Math.floor(y % OVERVIEW_TILE / PACKET_EDGE);
+    const blockWidth = Math.min(PACKET_EDGE, tileWidth - blockCol * PACKET_EDGE);
+    const blockHeight = Math.min(PACKET_EDGE, tileHeight - blockRow * PACKET_EDGE);
+    const cells = blockWidth * blockHeight;
+    const pixel = y % PACKET_EDGE * blockWidth + x % PACKET_EDGE;
+    const { Array: Values, bytes: elementBytes } = DTYPES[dtype];
+    const decoder = new MainThreadDecoder({ codecLoaders });
+
+    const pages = new Map();
+    for (const t of dates) {
+      const page = Math.floor(t / PAGE_DATES);
+      if (!pages.has(page)) pages.set(page, []);
+      pages.get(page).push(t);
+    }
+
+    async function readPage([page, selected]) {
+      const directory = parseJson(await readObject(tile.pages[page]));
+      if (!Array.isArray(directory?.blocks) || directory.blocks.length !== blockRows * blockCols) {
+        throw new Error('Invalid overview history page directory');
+      }
+      const first = page * PAGE_DATES;
+      const count = Math.min(PAGE_DATES, nTime - first);
+      const dataElements = count * nBand * cells;
+      const dataBytes = dataElements * elementBytes;
+      const planeBytes = count * cells;
+      const bytes = dataBytes + (Number(hasMask) + Number(hasCoverage)) * planeBytes;
+      const spec = { key: 'overview-' + bytes, dtype: 'uint8', shape: [bytes], codecs: [{ name: 'bytes' }, { name: 'zstd' }] };
+      const packed = await decoder.decode(await readObject(directory.blocks[blockRow * blockCols + blockCol]), 0, signal, spec);
+      signal?.throwIfAborted();
+      const data = new Values(packed.buffer, packed.byteOffset, dataElements);
+      for (const t of selected) {
+        signal?.throwIfAborted();
+        const local = t - first;
+        const values = new Values(nBand);
+        for (let b = 0; b < nBand; b++) {
+          const at = (local * nBand + b) * cells + pixel;
+          values.set(data.subarray(at, at + 1), b);
+        }
+        const at = local * cells + pixel;
+        const validity = hasMask ? packed[dataBytes + at] : null;
+        const coverage = hasCoverage ? packed[dataBytes + Number(hasMask) * planeBytes + at] : null;
+        onDate(t, values, validity, coverage);
+      }
+    }
+
+    // Give the page nearest the current map date the link first.
+    const pending = [...pages];
+    await readPage(pending[0]);
+    for (let i = 1; i < pending.length; i += 4) {
+      await finishReads(pending.slice(i, i + 4).map(readPage));
+    }
+  } catch (error) {
+    propagateAbort(error, signal);
+    const message = error?.name === 'TimeoutError'
+      ? 'An overview history request timed out'
+      : 'The overview history could not be verified';
+    throw new HistoryIndexUnavailable(message, { cause: error });
+  }
 }

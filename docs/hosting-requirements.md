@@ -156,6 +156,25 @@ identity-encoded bytes. Test the intended CDN route as well as the origin.
 See [R2 conditional operations](https://developers.cloudflare.com/r2/api/s3/conditional-operations/)
 or [S3 conditional writes](https://docs.aws.amazon.com/AmazonS3/latest/userguide/conditional-writes.html).
 
+### Qualify an overview history host
+
+Use the same private fixture and immutable generation URLs. Overview packets
+use whole-object GETs with SHA-256 verification. Allow the viewer origin to make
+those requests and check the CORS response on the intended browser-facing URL.
+
+1. Publish the packets, page directories, and spatial receipts create-only.
+   Confirm that a repeated put is rejected. Verify the published lengths and
+   hashes, then publish the manifest.
+2. Compare the indexed values, mask, and observation counts to the same level
+   in the canonical Zarr store. Include a spatial edge, a short final page,
+   and a corrupted or missing packet. Measure time to the first newly loaded
+   date and all dates on the opening overview with a cold cache.
+3. Prepare two successors from the same prior generation and verify exactly
+   one conditional publication wins. Include a historical correction that
+   keeps the old root bytes. Check that the old index is rejected at the new
+   store URL, and that a reader pinned to the old URLs still sees its original
+   chart through the supported retention period.
+
 ## Pitfalls
 
 ### Compression in front of the store

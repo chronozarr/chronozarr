@@ -2,7 +2,7 @@
 // products on the GPU and shows decoded values on click. Opens ?store=<base url>.
 
 import { chunkKey, openStore, scrubCost } from '../chronozarr/decoder.js';
-import { HistoryIndexUnavailable, HistorySnapshotMismatch, openHistoryIndex } from '../chronozarr/history-index.js';
+import { HistoryIndexUnavailable, HistorySnapshotMismatch, openHistoryIndex, readOverviewHistory } from '../chronozarr/history-index.js';
 import { anySignal, isAbort } from '../chronozarr/http.js';
 import { Machine } from '../chronozarr/machine.js';
 import { buildSeries, chartRange, gapFilledTimes, seriesPath, seriesSpecs, timeFromX, validAt, windowPixels, xFromTime } from './chart.js';
@@ -261,6 +261,7 @@ class Viewer {
   #chart = null;
   #chartTimer = 0;
   #history = null;
+  #overviewHistory = null;
   #urlTimer = 0;
   #viewTiming = null;
   #movieMemo = null;
@@ -318,10 +319,11 @@ class Viewer {
    * until this one is.
    * @param {string} url
    * @param {{lod?:number, fetch?:typeof fetch, maxCacheBytes?:number, totalBytes?:number, workers?:number, camera?:{cx:number,cy:number,scale:number},
-   *   viewSearch?:string, store?:object, history?:{indexUrl:string,manifestSha256:string},
+   *   viewSearch?:string, store?:object, history?:{indexUrl:string,manifestSha256:string}, overviewHistory?:{indexUrl:string,manifestSha256:string,levels?:number[]},
    *   startTime?:(store:object, options:{signal:AbortSignal})=>Promise<number>}} [options]  `viewSearch`: a query string whose t, p, b, z, c parameters restore the view (see permalink.js).
    *   `store`: a store the caller has opened and checked (open-store.js); it is used as is, with no second read.
    *   `history`: a trusted index and manifest digest for the immutable store at `url`.
+   *   `overviewHistory`: a trusted index and manifest digest for the store's overview pixels, with optional indexed levels.
    *   `startTime`: where to start in time when `viewSearch` names no timestep (start-time.js); without it, the first timestep.
    *   Its signal cancels startup reads when another open takes over.
    */
@@ -347,7 +349,7 @@ class Viewer {
 
     // 2. Read the store and where it starts in time; a newer open may take over at each await.
     try {
-      store ??= await openStore(url, { fetch: options.fetch, signal: opening.signal, maxCacheBytes: options.maxCacheBytes, totalBytes: options.totalBytes, workers: options.workers });
+      store ??= await openStore(url, { fetch: options.fetch, signal: opening.signal, maxCacheBytes: options.maxCacheBytes, totalBytes: options.totalBytes, workers: options.workers, retainHistoryRoot: Boolean(options.overviewHistory) });
       checkUniformChunks(store);
     } catch (error) {
       // A store that this call opened and then refused is closed here: nothing else holds it or its decoder lease.
@@ -431,8 +433,10 @@ class Viewer {
     prepareMovieCache(store, this.renderer.limits.maxSize);
     this.#configurePool(store);
     this.store = store;
-    const rootBytes = options.history && store.historyRootBytes;
-    this.#history = rootBytes ? { ...options.history, rootBytes, storeUrl: store.url, fetcher: options.fetch } : null;
+    const rootBytes = (options.history || options.overviewHistory) && store.historyRootBytes;
+    const historySource = { rootBytes, storeUrl: store.url, fetcher: options.fetch };
+    this.#history = rootBytes && options.history ? { ...options.history, ...historySource } : null;
+    this.#overviewHistory = rootBytes && options.overviewHistory ? { ...options.overviewHistory, ...historySource } : null;
     store.evictionScore = (entry) => this.#storeScore(entry);
     this.bands = normalizeBands(store.attrs.bands);
     this.dtype = store.dtype;
@@ -508,6 +512,7 @@ class Viewer {
     this.#prefetchAbort = null;
     this.#chart = null;
     this.#history = null;
+    this.#overviewHistory = null;
     clearTimeout(this.#contrastJob?.retryTimer);
     this.#contrastJob = null;
     // Detach before pausing so the playback callback cannot publish status or queue work during teardown.
@@ -2719,7 +2724,9 @@ class Viewer {
   #startChart({ lod, row, col, x, y }) {
     this.#clearChart();
     const { width, height } = this.store.cellExtent(lod, row, col);
-    const history = lod === 0 && !this.#chartNeedsWindow() ? this.#history : null;
+    const index = lod === 0 ? this.#history : this.#overviewHistory;
+    const indexedLevel = index && (index.levels?.includes(lod) ?? true);
+    const history = indexedLevel && !this.#chartNeedsWindow() ? index : null;
     const chart = {
       cell: { lod, row, col },
       pixel: { x, y },
@@ -2756,7 +2763,7 @@ class Viewer {
     const missing = chart.readings.flatMap((_, t) => (chartHolds(chart, t) ? [] : [t])).sort((a, b) => Math.abs(a - this.t) - Math.abs(b - this.t));
     const { signal } = chart.controller;
     if (chart.history && !this.#playing && this.#scrubTimer === 0) {
-      const dates = missing.filter((t) => !chart.readings[t]);
+      const dates = lod > 0 ? missing : missing.filter((t) => !chart.readings[t]);
       if (dates.length) {
         const indexed = new AbortController();
         chart.indexedRead = indexed;
@@ -2813,24 +2820,28 @@ class Viewer {
 
   async #readIndexedChart(chart, dates, signal) {
     const { store } = this;
-    const { row, col } = chart.cell;
-    const { width, height, nBand, chunkWidth, chunkHeight } = store.level(0);
+    const { lod, row, col } = chart.cell;
+    const level = store.level(lod);
+    const { width, height, nBand, chunkWidth, chunkHeight } = level;
+    const x = col * chunkWidth + chart.pixel.x;
+    const y = row * chunkHeight + chart.pixel.y;
+    const onDate = (t, values, validity, coverage) => {
+      chart.readings[t] ??= { pixels: [values], ...(validity === null ? {} : { valid: [validity !== 0] }) };
+      if (chart.coverage && coverage != null) chart.coverage[t] ??= coverage;
+      this.#scheduleChartRender();
+    };
+    if (lod > 0) {
+      return readOverviewHistory({ ...chart.history, level, dtype: store.dtype, hasMask: store.hasMask,
+        hasCoverage: store.hasCoverage, x, y, dates, signal, onDate });
+    }
     const index = await openHistoryIndex({ ...chart.history, signal });
     signal.throwIfAborted();
     if (index.width !== width || index.height !== height || index.nBand !== nBand ||
         index.nTime !== chart.readings.length || index.dtype !== store.dtype || index.hasMask !== store.hasMask) {
       throw new HistorySnapshotMismatch('The history index does not describe the open store');
     }
-    const x = col * chunkWidth + chart.pixel.x;
-    const y = row * chunkHeight + chart.pixel.y;
     const bands = Array.from({ length: nBand }, (_, i) => i);
-    await index.read(x, y, bands, dates, {
-      signal,
-      onDate: (t, values, validity) => {
-        chart.readings[t] ??= { pixels: [values], ...(validity === null ? {} : { valid: [validity !== 0] }) };
-        this.#scheduleChartRender();
-      },
-    });
+    await index.read(x, y, bands, dates, { signal, onDate });
   }
 
   /**
@@ -3476,14 +3487,19 @@ async function loadCatalog(fetchEarly) {
   if (response.status === 404) return [];
   if (!response.ok) throw new Error(`catalog.json: HTTP ${response.status}`);
   const entries = await response.json();
-  return entries.map(({ name, url: storeUrl, history }) => {
+  return entries.map(({ name, url: storeUrl, history, overviewHistory }) => {
     const entry = { name, url: new URL(storeUrl, url).href };
-    if (typeof history?.indexUrl === 'string' && typeof history.manifestSha256 === 'string' &&
-        /^[a-f0-9]{64}$/.test(history.manifestSha256)) {
+    for (const [key, descriptor] of Object.entries({ history, overviewHistory })) {
+      if (typeof descriptor?.indexUrl !== 'string' || typeof descriptor.manifestSha256 !== 'string' ||
+          !/^[a-f0-9]{64}$/.test(descriptor.manifestSha256)) continue;
+      const levels = key === 'overviewHistory' ? descriptor.levels : undefined;
+      if (levels !== undefined && (!Array.isArray(levels) ||
+          !levels.every((lod) => Number.isSafeInteger(lod) && lod > 0))) continue;
       try {
-        const indexUrl = new URL(history.indexUrl, url);
+        const indexUrl = new URL(descriptor.indexUrl, url);
         if (['https:', 'http:'].includes(indexUrl.protocol) && !indexUrl.username && !indexUrl.password) {
-          entry.history = { indexUrl: indexUrl.href, manifestSha256: history.manifestSha256 };
+          entry[key] = { indexUrl: indexUrl.href, manifestSha256: descriptor.manifestSha256,
+            ...(levels === undefined ? {} : { levels }) };
         }
       } catch {
         // An invalid optional index address leaves the ordinary store usable.
@@ -3491,6 +3507,13 @@ async function loadCatalog(fetchEarly) {
     }
     return entry;
   });
+}
+
+function storeDirectoryHref(url) {
+  const directory = new URL(url);
+  // Match the directory used for Zarr requests without collapsing distinct object paths.
+  if (!directory.pathname.endsWith('/')) directory.pathname += '/';
+  return directory.href;
 }
 
 async function main() {
@@ -3537,24 +3560,29 @@ async function main() {
       });
   const select = $('catalog-select');
   const openDefault = $('open-default-dataset');
-  const inCatalog = (url) => catalog.some((entry) => entry.url === url);
+  const catalogEntry = (url) => {
+    const directory = storeDirectoryHref(url);
+    return catalog.find((entry) => storeDirectoryHref(entry.url) === directory);
+  };
   const initialSearch = location.search;
-  const open = (url, { viewSearch, store, startTime, pin = !inCatalog(url) } = {}) => {
+  const open = (url, { viewSearch, store, startTime, pin } = {}) => {
+    const entry = catalogEntry(url);
     // Keep an explicit store in a link pinned, including a catalog store. The bare demo follows the catalog.
-    viewer.pinnedStore = pin ? url : null;
+    viewer.pinnedStore = (pin ?? !entry) ? url : null;
     viewer.resetUrl();
-    select.value = url;
+    select.value = entry?.url ?? url;
     $('copy-link').disabled = true;
     // An external store earns a dropdown entry only once it has loaded, so a dead URL from an old
     // permalink never lingers as an option.
     const optionFor = (value) => [...select.options].find((option) => option.value === value);
+    const { history, overviewHistory } = entry ?? {};
     // Labels and logs carry the address without a login or signed query (redact.js); the option's value is the URL to read.
     const opening = viewer
-      .loadStore(url, { viewSearch, store, startTime, fetch: fetchEarly, history: catalog.find((entry) => entry.url === url)?.history })
+      .loadStore(url, { viewSearch, store, startTime, fetch: fetchEarly, history, overviewHistory })
       .then((result) => {
         if (window.chronozarr.ready !== opening) return null;
         $('copy-link').disabled = !viewer.shareUrl;
-        if (!inCatalog(url) && catalog.length > 0 && !optionFor(url)) {
+        if (!entry && catalog.length > 0 && !optionFor(url)) {
           select.add(new Option(redactUrl(url).replace(/^https?:\/\//, ''), url));
           select.value = url;
         }
@@ -3563,8 +3591,8 @@ async function main() {
       .catch((error) => {
         if (window.chronozarr.ready !== opening) return null;
         console.error(`loadStore(${redactUrl(url)}) failed:`, redactText(error?.message ?? error));
-        if (!inCatalog(url)) optionFor(url)?.remove();
-        openDefault.hidden = catalog.length === 0 || catalog[0].url === url;
+        if (!entry) optionFor(url)?.remove();
+        openDefault.hidden = catalog.length === 0 || catalog[0] === entry;
       });
     return (window.chronozarr.ready = opening);
   };
@@ -3574,6 +3602,7 @@ async function main() {
     : bindOpenStoreForm(
         { form: $('open-store'), input: $('open-store-url'), status: $('open-store-status'), error: $('open-store-error') },
         {
+          open: (url, options) => openStore(url, { ...options, retainHistoryRoot: Boolean(catalogEntry(url)?.overviewHistory) }),
           load: async ({ url, store }) => {
             // undefined means the open failed after the store was checked; null, that another store took the viewer over.
             if ((await open(url, { store })) === undefined) throw new Error('the viewer could not show the store');

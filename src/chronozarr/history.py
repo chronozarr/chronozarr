@@ -13,8 +13,9 @@ from chronozarr._consolidate import consolidate_zarr_metadata
 from chronozarr._file_lock import local_store_write_lock
 from chronozarr._history_index import build_history_index
 from chronozarr._local_output import _prepare_destination, _private_output, _publish_output
+from chronozarr._overview_history import prepare_overview_history
 
-__all__ = ["build_history_index", "prepare_history"]
+__all__ = ["build_history_index", "prepare_history", "prepare_overview_history"]
 
 
 def _repack(source: zarr.Array, group: zarr.Group, name: str, cell: int) -> None:
