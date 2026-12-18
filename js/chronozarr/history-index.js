@@ -1,6 +1,6 @@
 // Optional, snapshot-pinned reads of the ordinary Zarr packets for one level-0 pixel.
 import { codecLoaders } from './codec-loaders.js';
-import { isAbort } from './http.js';
+import { anySignal, isAbort } from './http.js';
 import { decodeSpec, DTYPES, parseRoot, parseStorage } from './metadata.js';
 import { MainThreadDecoder } from './pool.js';
 import { indexByteLength, parseShardIndex } from './shard.js';
@@ -8,6 +8,7 @@ import { indexByteLength, parseShardIndex } from './shard.js';
 const PROFILE = 'exact-pixel-history-v1';
 const OVERVIEW_PROFILE = 'overview-pixel-history-v1';
 const OVERVIEW_TILE = 512;
+const OVERVIEW_REQUEST_TIMEOUT_MS = 10_000;
 const PAGE_DATES = 16;
 const PACKET_EDGE = 32;
 const PAIR_BYTES = 16;
@@ -446,11 +447,22 @@ export async function readOverviewHistory({
   try {
     const index = directoryUrl(indexUrl);
     const { whole } = transport(fetcher);
+    const read = async (path, expected, length) => {
+      const timeout = AbortSignal.timeout(OVERVIEW_REQUEST_TIMEOUT_MS);
+      const requestSignal = signal ? anySignal([signal, timeout]) : timeout;
+      try {
+        return await whole(index(path), expected, length, requestSignal);
+      } catch (error) {
+        // A response body can report AbortError even when the request timed out.
+        requestSignal.throwIfAborted();
+        throw error;
+      }
+    };
     const readObject = (ref) => {
       if (!objectRef(ref)) throw new Error('Invalid overview history object');
-      return whole(index('objects/' + ref[0]), ref[0], ref[1], signal);
+      return read('objects/' + ref[0], ref[0], ref[1]);
     };
-    const manifest = parseJson(await whole(index('manifest.json'), manifestSha256, undefined, signal));
+    const manifest = parseJson(await read('manifest.json', manifestSha256));
     const layout = manifest?.levels?.[lod];
     if (manifest?.profile !== OVERVIEW_PROFILE || !digest(manifest.root) ||
         generationPath(manifest.storeUrl) !== generationPath(storeUrl) ||
@@ -525,6 +537,9 @@ export async function readOverviewHistory({
     }
   } catch (error) {
     propagateAbort(error, signal);
-    throw new HistoryIndexUnavailable('The overview history could not be verified', { cause: error });
+    const message = error?.name === 'TimeoutError'
+      ? 'An overview history request timed out'
+      : 'The overview history could not be verified';
+    throw new HistoryIndexUnavailable(message, { cause: error });
   }
 }

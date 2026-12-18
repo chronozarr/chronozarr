@@ -319,11 +319,11 @@ class Viewer {
    * until this one is.
    * @param {string} url
    * @param {{lod?:number, fetch?:typeof fetch, maxCacheBytes?:number, totalBytes?:number, workers?:number, camera?:{cx:number,cy:number,scale:number},
-   *   viewSearch?:string, store?:object, history?:{indexUrl:string,manifestSha256:string}, overviewHistory?:{indexUrl:string,manifestSha256:string},
+   *   viewSearch?:string, store?:object, history?:{indexUrl:string,manifestSha256:string}, overviewHistory?:{indexUrl:string,manifestSha256:string,levels?:number[]},
    *   startTime?:(store:object, options:{signal:AbortSignal})=>Promise<number>}} [options]  `viewSearch`: a query string whose t, p, b, z, c parameters restore the view (see permalink.js).
    *   `store`: a store the caller has opened and checked (open-store.js); it is used as is, with no second read.
    *   `history`: a trusted index and manifest digest for the immutable store at `url`.
-   *   `overviewHistory`: a trusted index and manifest digest for the store's overview pixels.
+   *   `overviewHistory`: a trusted index and manifest digest for the store's overview pixels, with optional indexed levels.
    *   `startTime`: where to start in time when `viewSearch` names no timestep (start-time.js); without it, the first timestep.
    *   Its signal cancels startup reads when another open takes over.
    */
@@ -2725,7 +2725,8 @@ class Viewer {
     this.#clearChart();
     const { width, height } = this.store.cellExtent(lod, row, col);
     const index = lod === 0 ? this.#history : this.#overviewHistory;
-    const history = this.#chartNeedsWindow() ? null : index;
+    const indexedLevel = index && (index.levels?.includes(lod) ?? true);
+    const history = indexedLevel && !this.#chartNeedsWindow() ? index : null;
     const chart = {
       cell: { lod, row, col },
       pixel: { x, y },
@@ -3491,10 +3492,14 @@ async function loadCatalog(fetchEarly) {
     for (const [key, descriptor] of Object.entries({ history, overviewHistory })) {
       if (typeof descriptor?.indexUrl !== 'string' || typeof descriptor.manifestSha256 !== 'string' ||
           !/^[a-f0-9]{64}$/.test(descriptor.manifestSha256)) continue;
+      const levels = key === 'overviewHistory' ? descriptor.levels : undefined;
+      if (levels !== undefined && (!Array.isArray(levels) ||
+          !levels.every((lod) => Number.isSafeInteger(lod) && lod > 0))) continue;
       try {
         const indexUrl = new URL(descriptor.indexUrl, url);
         if (['https:', 'http:'].includes(indexUrl.protocol) && !indexUrl.username && !indexUrl.password) {
-          entry[key] = { indexUrl: indexUrl.href, manifestSha256: descriptor.manifestSha256 };
+          entry[key] = { indexUrl: indexUrl.href, manifestSha256: descriptor.manifestSha256,
+            ...(levels === undefined ? {} : { levels }) };
         }
       } catch {
         // An invalid optional index address leaves the ordinary store usable.
@@ -3502,6 +3507,13 @@ async function loadCatalog(fetchEarly) {
     }
     return entry;
   });
+}
+
+function storeDirectoryHref(url) {
+  const directory = new URL(url);
+  // Match the directory used for Zarr requests without collapsing distinct object paths.
+  if (!directory.pathname.endsWith('/')) directory.pathname += '/';
+  return directory.href;
 }
 
 async function main() {
@@ -3548,26 +3560,29 @@ async function main() {
       });
   const select = $('catalog-select');
   const openDefault = $('open-default-dataset');
-  const catalogEntry = (url) => catalog.find((entry) => entry.url === url);
-  const inCatalog = (url) => Boolean(catalogEntry(url));
+  const catalogEntry = (url) => {
+    const directory = storeDirectoryHref(url);
+    return catalog.find((entry) => storeDirectoryHref(entry.url) === directory);
+  };
   const initialSearch = location.search;
-  const open = (url, { viewSearch, store, startTime, pin = !inCatalog(url) } = {}) => {
+  const open = (url, { viewSearch, store, startTime, pin } = {}) => {
+    const entry = catalogEntry(url);
     // Keep an explicit store in a link pinned, including a catalog store. The bare demo follows the catalog.
-    viewer.pinnedStore = pin ? url : null;
+    viewer.pinnedStore = (pin ?? !entry) ? url : null;
     viewer.resetUrl();
-    select.value = url;
+    select.value = entry?.url ?? url;
     $('copy-link').disabled = true;
     // An external store earns a dropdown entry only once it has loaded, so a dead URL from an old
     // permalink never lingers as an option.
     const optionFor = (value) => [...select.options].find((option) => option.value === value);
-    const { history, overviewHistory } = catalogEntry(url) ?? {};
+    const { history, overviewHistory } = entry ?? {};
     // Labels and logs carry the address without a login or signed query (redact.js); the option's value is the URL to read.
     const opening = viewer
       .loadStore(url, { viewSearch, store, startTime, fetch: fetchEarly, history, overviewHistory })
       .then((result) => {
         if (window.chronozarr.ready !== opening) return null;
         $('copy-link').disabled = !viewer.shareUrl;
-        if (!inCatalog(url) && catalog.length > 0 && !optionFor(url)) {
+        if (!entry && catalog.length > 0 && !optionFor(url)) {
           select.add(new Option(redactUrl(url).replace(/^https?:\/\//, ''), url));
           select.value = url;
         }
@@ -3576,8 +3591,8 @@ async function main() {
       .catch((error) => {
         if (window.chronozarr.ready !== opening) return null;
         console.error(`loadStore(${redactUrl(url)}) failed:`, redactText(error?.message ?? error));
-        if (!inCatalog(url)) optionFor(url)?.remove();
-        openDefault.hidden = catalog.length === 0 || catalog[0].url === url;
+        if (!entry) optionFor(url)?.remove();
+        openDefault.hidden = catalog.length === 0 || catalog[0] === entry;
       });
     return (window.chronozarr.ready = opening);
   };

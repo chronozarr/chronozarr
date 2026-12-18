@@ -230,14 +230,17 @@ into 32 × 32 Zstd packets spanning up to 16 dates. The index keeps a receipt
 for each spatial region and a directory for each 16-date page. It stores a
 second copy of the selected overview values. The viewer verifies the SHA-256 of
 the manifest, directories, and full packets. It reads the canonical overview
-cells if the index or a packet is unavailable or fails verification.
+cells if an index request times out after ten seconds or if the index or a packet
+is unavailable or fails verification.
 
 Set the catalog entry's `overviewHistory.indexUrl` to the published index
-directory and `overviewHistory.manifestSha256` to the printed digest. Pair it
-with the same `url` used to build it. Use a queryless canonical URL with the
-generation identity in its path. For authenticated reads, apply credentials
-through the reader's fetch implementation. After an append or a historical
-correction, use a fresh generation URL and build a new index.
+directory and `overviewHistory.manifestSha256` to the printed digest. When you
+index selected levels, list them in `overviewHistory.levels`, for example `[2]`
+for the command above. The viewer goes straight to Zarr for levels outside that
+list. Pair the descriptor with the same `url` used to build it. Use a queryless
+canonical URL with the generation identity in its path. For authenticated reads,
+apply credentials through the reader's fetch implementation. After an append or
+a historical correction, use a fresh generation URL and build a new index.
 
 [Qualify the overview publishing contract](hosting-requirements.md#qualify-an-overview-history-host)
 before switching the catalog.

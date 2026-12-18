@@ -47,3 +47,40 @@ test('overview pages preserve edge pixels and aux planes and verify the canonica
   } }), { name: 'AbortError' });
   assert.deepEqual(received, [18]);
 });
+
+test('a stalled overview packet times out without dropping verified dates', async (t) => {
+  const storeUrl = 'https://example.test/store/snapshot/';
+  const rootBytes = encodeJson({ zarr_format: 3 });
+  const level = { lod: 2, width: 1, height: 1, nTime: 17, nBand: 1 };
+  const dtype = 'uint16';
+  const fixture = await overviewFixture({ storeUrl, rootBytes, level, dtype, value: (date) => date + 20 });
+  let deadline;
+  t.mock.method(AbortSignal, 'timeout', (ms) => {
+    assert.equal(ms, 10_000);
+    deadline = new AbortController();
+    return deadline.signal;
+  });
+  const received = [];
+  const caller = new AbortController();
+  const load = readOverviewHistory({
+    storeUrl, rootBytes, ...fixture.descriptor, level, dtype, hasMask: false, hasCoverage: false,
+    x: 0, y: 0, dates: [0, 16], signal: caller.signal,
+    fetcher(request) {
+      const path = new URL(request.url).pathname;
+      if (path !== fixture.packetPaths[1]) return new Response(fixture.files.get(path));
+      const body = new ReadableStream({
+        start(controller) {
+          request.signal.addEventListener('abort', () => controller.error(new DOMException('Body read aborted', 'AbortError')), { once: true });
+          deadline.abort(new DOMException('Request timed out', 'TimeoutError'));
+        },
+      });
+      return new Response(body);
+    },
+    onDate(date, values) {
+      received.push([date, ...values]);
+    },
+  });
+  await assert.rejects(load, { name: 'HistoryIndexUnavailable', message: 'An overview history request timed out' });
+  assert.equal(caller.signal.aborted, false);
+  assert.deepEqual(received, [[0, 20]]);
+});
