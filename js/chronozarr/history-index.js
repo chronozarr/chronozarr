@@ -74,6 +74,8 @@ function identityCoding(response) {
 }
 
 function transport(fetcher) {
+  const origin = globalThis.location?.origin;
+
   async function get(url, signal, headers) {
     signal?.throwIfAborted();
     try {
@@ -98,6 +100,9 @@ function transport(fetcher) {
 
   const whole = async (url, expected, length, signal) => verify(await get(url, signal), expected, length);
   function pinned(url, [expected, size, etag], signal) {
+    // A single Range can cross origins without an OPTIONS request. The pinned
+    // ETag and exact range still have to match the response before using it.
+    const conditional = !origin || new URL(url).origin === origin;
     let body;
     let firstRead;
     let verifiedRange = false;
@@ -106,10 +111,12 @@ function transport(fetcher) {
       if (!body && typeof etag === 'string' && STRONG_ETAG.test(etag)) {
         let response;
         try {
-          response = await get(url, signal, { Range: 'bytes=' + offset + '-' + end, 'If-Match': etag });
+          const headers = { Range: 'bytes=' + offset + '-' + end };
+          if (conditional) headers['If-Match'] = etag;
+          response = await get(url, signal, headers);
         } catch (error) {
           propagateAbort(error, signal);
-          // A host can decline If-Match in a CORS preflight and still serve an ordinary GET.
+          // A host may decline a range and still serve an ordinary GET.
         }
         if (response?.status === 200) {
           if (body) await discard(response);

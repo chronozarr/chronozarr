@@ -121,9 +121,10 @@ Do not request the final URL before phase 3 ends. A CDN caches a `404` for secon
 
 Use a dedicated private object prefix and an authenticated HTTPS read route.
 Use fixture-scoped credentials that can create and read objects and conditionally
-update one pointer. For cross-origin browser reads, allow `Range` and
-`If-Match`, expose `Content-Range`, `ETag`, and `Content-Encoding`, and serve
-identity-encoded bytes. Test the intended CDN route as well as the origin.
+update one pointer. For cross-origin browser reads, allow single `Range` requests,
+expose `Content-Range`, `ETag`, and `Content-Encoding`, and serve identity-encoded
+bytes. Also allow `If-Match` if the client sends it. Test the intended CDN route
+as well as the origin.
 
 1. Prepare a fixture with at least 17 dates, a spatial edge, a sparse shard,
    and a separate validity mask. Write standard Zarr and index page objects to
