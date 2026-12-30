@@ -124,3 +124,52 @@ export async function fixture(dtype = 'uint16', mask = true, { etags = true, ver
     },
   };
 }
+
+/** One region with clipped 32 × 32 blocks. Float samples are raw 32-bit words. */
+export async function overviewFixture({ storeUrl, rootBytes, level, dtype, value, mask, coverage }) {
+  const { lod, width, height, nTime, nBand } = level;
+  const indexUrl = new URL('/overview-history/', storeUrl).href;
+  const indexPath = new URL(indexUrl).pathname;
+  const files = new Map();
+  const put = (body) => {
+    const id = hash(body);
+    files.set(indexPath + 'objects/' + id, body);
+    return [id, body.length];
+  };
+  const pages = [];
+  const packetPaths = [];
+  for (let first = 0; first < nTime; first += 16) {
+    const blocks = [];
+    const count = Math.min(16, nTime - first);
+    for (let y = 0; y < height; y += 32) {
+      for (let x = 0; x < width; x += 32) {
+        const h = Math.min(32, height - y), w = Math.min(32, width - x);
+        const cells = h * w;
+        const Data = dtype === 'float32' ? Uint32Array : arrays[dtype];
+        const data = new Data(count * nBand * cells);
+        const plane = count * cells;
+        const packed = new Uint8Array(data.byteLength + (Number(Boolean(mask)) + Number(Boolean(coverage))) * plane);
+        for (let t = 0; t < count; t++) for (let yy = 0; yy < h; yy++) for (let xx = 0; xx < w; xx++) {
+          const cell = yy * w + xx;
+          const row = y + yy, col = x + xx;
+          for (let b = 0; b < nBand; b++) data[(t * nBand + b) * cells + cell] = value(first + t, b, row, col);
+          const offset = data.byteLength + t * cells + cell;
+          if (mask) packed[offset] = mask(first + t, row, col);
+          if (coverage) packed[offset + Number(Boolean(mask)) * plane] = coverage(first + t, row, col);
+        }
+        packed.set(new Uint8Array(data.buffer));
+        const ref = put(await codec.encode(packed));
+        packetPaths.push(indexPath + 'objects/' + ref[0]);
+        blocks.push(ref);
+      }
+    }
+    pages.push(put(encodeJson({ blocks })));
+  }
+  const tile = put(encodeJson({ tile: [lod, 0, 0], pages }));
+  const manifest = encodeJson({
+    profile: 'overview-pixel-history-v1', storeUrl, root: hash(rootBytes),
+    levels: { [lod]: { shape: [nTime, nBand, height, width], dtype, mask: Boolean(mask), coverage: Boolean(coverage), tiles: { '0/0': tile } } },
+  });
+  files.set(indexPath + 'manifest.json', manifest);
+  return { files, packetPaths, indexPath, descriptor: { indexUrl, manifestSha256: hash(manifest) } };
+}

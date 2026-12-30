@@ -565,6 +565,25 @@ def prepare_history_command(source: Path, output: Path) -> None:
     click.echo(f"History manifest SHA-256 {digest}")
 
 
+@main.command("prepare-overview-history")
+@click.argument("source", type=click.Path(path_type=Path))
+@click.argument("output", type=click.Path(path_type=Path))
+@click.option("--store-url", required=True, help="Immutable URL of the canonical Zarr generation.")
+@click.option("--level", type=int, multiple=True, help="Overview level to index. Defaults to all.")
+def prepare_overview_history_command(
+    source: Path, output: Path, store_url: str, level: tuple[int, ...]
+) -> None:
+    """Pack exact histories from existing overview levels."""
+    from chronozarr.history import prepare_overview_history
+
+    with _command_errors():
+        digest = prepare_overview_history(
+            source, output, store_url=store_url, levels=level or None
+        )
+    click.echo(f"Wrote the overview history index to {output}.")
+    click.echo(f"History manifest SHA-256 {digest}")
+
+
 @main.command("validate")
 @click.argument("store")
 def validate_command(store: str) -> None:
