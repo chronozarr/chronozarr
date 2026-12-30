@@ -6,10 +6,10 @@ This example builds a chronozarr store of monthly Sentinel-2 median composites f
 
 Run the commands from the repository root.
 
-1. Install the extra.
+1. Install the example dependency group.
 
    ```bash
-   uv sync --extra ingest
+   uv sync --group ingest
    ```
 
 2. Choose the area of interest (AOI), one of three ways.

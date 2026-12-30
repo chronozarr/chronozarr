@@ -32,7 +32,7 @@ jobs:
           set -euo pipefail
           uv run --no-project python scripts/check_release.py --tag "${TAG}"
       - name: Install locked dependencies
-        run: uv sync --locked --all-extras
+        run: uv sync --locked --all-extras --group ingest --group nisar
       - name: Unit tests
         run: uv run pytest -q -m unit
       - name: Build sdist and wheel

@@ -27,9 +27,9 @@ complete months. Explicit dates can cover a boundary month only in part; the run
 records that interval in the store's provenance. --end defaults to the previous month's last day.
 
 Usage:
-    uv run --extra ingest python examples/sentinel1_pc/ingest.py \
+    uv run --group ingest python examples/sentinel1_pc/ingest.py \
         --bbox -75.13 -7.76 -74.88 -7.51 --name ucayali_santa_maria --dry-run
-    uv run --extra ingest python examples/sentinel1_pc/ingest.py \
+    uv run --group ingest python examples/sentinel1_pc/ingest.py \
         --bbox -75.13 -7.76 -74.88 -7.51 --name ucayali_santa_maria --start 2017-01-01
 
 Output: <out-dir>/stores/<name>/<store> (the store; `--store` names it, s1-rtc-monthly-v1 by
