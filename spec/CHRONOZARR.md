@@ -6,7 +6,7 @@ Date: 2026-10-19
 
 Spec version string: `0.3.0` for a store whose CRS has an EPSG code, `0.4.0` for any other store (§3.2)
 
-Supersedes: chronozarr v0.3.0, whose stores stay valid under this document. A v0.2.0 store becomes a v0.3.0 store through explicit conversion.
+Supersedes: chronozarr v0.3.0, whose stores stay valid under this document. v0.2.0 draft stores are outside this profile and must be rebuilt from source data.
 
 ## 0. Scope and upstream references
 
