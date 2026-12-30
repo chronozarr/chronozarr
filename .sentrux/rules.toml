@@ -3,9 +3,24 @@
 max_cycles = 0
 
 [[boundaries]]
+from = "js/chronozarr/*"
+to = "js/demo/*"
+reason = "The DOM-free reader must not depend on the demo."
+
+[[boundaries]]
+from = "js/chronozarr/*"
+to = "js/maplibre/*"
+reason = "The DOM-free reader must not depend on MapLibre."
+
+[[boundaries]]
 from = "js/maplibre/*"
 to = "js/demo/*"
 reason = "The published MapLibre layer must not depend on the demo."
+
+[[boundaries]]
+from = "js/geolibre/*"
+to = "js/demo/*"
+reason = "The published GeoLibre plugin must not depend on the demo."
 
 [[boundaries]]
 from = "js/shared/*"
@@ -23,6 +38,16 @@ to = "src/chronozarr/decode.py"
 reason = "HTTP transport must not depend on decoding."
 
 [[boundaries]]
+from = "src/chronozarr/outside.py"
+to = "src/chronozarr/convert.py"
+reason = "Foreign-store decoding must not depend on conversion pipelines."
+
+[[boundaries]]
+from = "src/chronozarr/outside.py"
+to = "src/chronozarr/encode.py"
+reason = "Foreign-store decoding must not depend on encoding."
+
+[[boundaries]]
 from = "src/chronozarr/_writer.py"
 to = "src/chronozarr/encode.py"
 reason = "Shared writer internals must not depend on encoding."
@@ -36,3 +61,18 @@ reason = "Shared writer internals must not depend on append."
 from = "src/chronozarr/append.py"
 to = "src/chronozarr/encode.py"
 reason = "Append and encode share writer internals directly."
+
+[[boundaries]]
+from = "src/chronozarr/publish.py"
+to = "src/chronozarr/_publish_*.py"
+reason = "Core publish protocol and phase ordering must not depend on provider SDK adapters."
+
+[[boundaries]]
+from = "src/chronozarr/publish.py"
+to = "src/chronozarr/publish_update.py"
+reason = "Initial publish must not depend on incremental update logic."
+
+[[boundaries]]
+from = "src/chronozarr/_history_index.py"
+to = "src/chronozarr/history.py"
+reason = "History index primitives must not depend on snapshot preparation."
