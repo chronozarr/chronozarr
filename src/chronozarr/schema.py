@@ -3,8 +3,8 @@
 The layout is documented in spec/CHRONOZARR.md. This module owns
 everything both the writer and the reader must agree on: attribute names,
 pyramid geometry, dtype profiles, and the checks that decide whether a Zarr v3 store is a
-conforming chronozarr store. Versions 0.3.0 and 0.4.0 are accepted; older stores need explicit
-conversion.
+conforming chronozarr store. Versions 0.3.0 and 0.4.0 are accepted; older v0.2 stores must be
+rebuilt from source data.
 
 Two kinds of function read the same metadata. `parse_*` is strict and raises on the first
 deviation: writers use it on a store they are about to change. `read_*` is tolerant. It raises

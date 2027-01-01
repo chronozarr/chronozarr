@@ -198,7 +198,7 @@ class Viewer {
         maxCacheBytes: options.maxCacheBytes,
         totalBytes: options.totalBytes,
         workers: options.workers,
-        retainHistoryRoot: Boolean(options.overviewHistory),
+        retainHistoryRoot: Boolean(options.history || options.overviewHistory),
       });
       checkUniformChunks(store);
     } catch (error) {
@@ -569,7 +569,7 @@ class Viewer {
   }
 
   play() {
-    return this.#pumps.playback?.play();
+    if (this.#session.state === 'open') return this.#pumps.playback?.play();
   }
 
   pause() {
@@ -577,7 +577,7 @@ class Viewer {
   }
 
   togglePlay() {
-    return this.#pumps.playback?.toggle();
+    if (this.#session.state === 'open') return this.#pumps.playback?.toggle();
   }
 
   setSpeed(stepsPerSecond) {
@@ -1071,8 +1071,7 @@ class Viewer {
     const current = () => this.store === store && this.#view === view && this.#waves.current === wave && this.t === t &&
       this.#viewTiming === timing && this.#rafId === 0;
     if (!current()) return;
-    const outgoing = [wave.controller];
-    this.#pumps.stopBufferPumps();
+    const outgoing = [wave.controller, ...this.#pumps.takeBufferPumps()];
     this.#contrast.cancel();
     wave.capacityView = timing;
     this.#frameOutcome = 'unavailable';
@@ -1467,7 +1466,10 @@ async function main() {
     : bindOpenStoreForm(
         { form: $('open-store'), input: $('open-store-url'), status: $('open-store-status'), error: $('open-store-error') },
         {
-          open: (url, options) => openStore(url, { ...options, retainHistoryRoot: Boolean(catalogEntry(url)?.overviewHistory) }),
+          open: (url, options) => openStore(url, {
+            ...options,
+            retainHistoryRoot: Boolean(catalogEntry(url)?.history || catalogEntry(url)?.overviewHistory),
+          }),
           load: async ({ url, store }) => {
             if ((await open(url, { store })) === undefined) throw new Error('the viewer could not show the store');
           },

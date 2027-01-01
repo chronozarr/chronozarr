@@ -124,15 +124,21 @@ export class TimelinePumps {
     });
   }
 
-  /** Detach outgoing pump controllers without aborting yet so session teardown aborts all controllers last. */
-  detach() {
+  /** Detach active and retiring buffer pump controllers without aborting them yet. */
+  takeBufferPumps() {
     const controllers = [
       this.#bufferPump?.controller,
       this.#probePump?.controller,
       ...this.#retiringPumps.splice(0),
-    ];
+    ].filter(Boolean);
     this.#bufferPump = null;
     this.#probePump = null;
+    return controllers;
+  }
+
+  /** Detach outgoing pump controllers without aborting yet so session teardown aborts all controllers last. */
+  detach() {
+    const controllers = this.takeBufferPumps();
     this.#linkVerdict = null;
     this.#movieMemo = null;
     return controllers;

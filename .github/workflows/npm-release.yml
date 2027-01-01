@@ -67,8 +67,11 @@ jobs:
           npm install "${tarball}"
           node --input-type=module -e "
             const { openStore } = await import('chronozarr');
+            const { readPixelHistory } = await import('chronozarr/history');
             const { ChronozarrLayer } = await import('chronozarr/maplibre');
-            if (typeof openStore !== 'function' || typeof ChronozarrLayer !== 'function') throw new Error('entry points do not export openStore and ChronozarrLayer');
+            if (typeof openStore !== 'function' || typeof readPixelHistory !== 'function' || typeof ChronozarrLayer !== 'function') {
+              throw new Error('entry points do not export openStore, readPixelHistory and ChronozarrLayer');
+            }
           "
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:

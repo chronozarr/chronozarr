@@ -276,6 +276,9 @@ test('fit, prefetchNow and isTimestepReady do nothing while a store opens, and c
       fit: await attempt(() => viewer.fit()),
       prefetchNow: await attempt(() => viewer.prefetchNow()),
       isTimestepReady: await attempt(() => viewer.isTimestepReady(0)),
+      play: await attempt(() => viewer.play()),
+      togglePlay: await attempt(() => viewer.togglePlay()),
+      playing: viewer.playback.playing,
       createExportSession: await attempt(() => viewer.createExportSession()),
     };
   });
@@ -283,6 +286,9 @@ test('fit, prefetchNow and isTimestepReady do nothing while a store opens, and c
     fit: { value: null },
     prefetchNow: { value: null },
     isTimestepReady: { value: false },
+    play: { value: null },
+    togglePlay: { value: null },
+    playing: false,
     createExportSession: { error: 'Error: createExportSession needs an open store: none is open' },
   });
 

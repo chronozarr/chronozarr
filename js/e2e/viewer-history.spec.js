@@ -165,3 +165,49 @@ test('pasted catalog stores use overview history only at the listed levels', asy
   await clickAtLevel(2);
   expect(indexRequests.some((path) => overview.packetPaths.includes(path))).toBe(true);
 });
+
+test('a store indexed without the storage profile attribute uses history when overviewHistory is omitted', async ({ page, servers }) => {
+  const snapshot = await fixture('uint16', true, {
+    complete: true,
+    profileAttribute: false,
+    bandObjects: ['B03', 'B08', 'B04'].map((name) => ({ name, scale: 0.0001 })),
+  });
+  const requested = [];
+  const origin = new URL(servers.appUrl).origin;
+  const storeUrl = origin + snapshot.storePath + '/';
+  const history = { indexUrl: origin + snapshot.indexPath, manifestSha256: snapshot.args.manifestSha256 };
+  await page.route(servers.appUrl + '/demo/catalog.json', (route) => route.fulfill({
+    json: [{ name: 'Indexed sharded store', url: storeUrl, history }],
+  }));
+  await page.route((url) => url.origin === origin && snapshot.files.has(url.pathname), async (route) => {
+    const request = route.request();
+    const path = new URL(request.url()).pathname;
+    const data = snapshot.files.get(path);
+    const range = request.headers().range;
+    const match = /^bytes=(\d+)-(\d+)$/.exec(range ?? '');
+    const suffix = /^bytes=-(\d+)$/.exec(range ?? '');
+    const start = match ? Number(match[1]) : suffix ? data.length - Number(suffix[1]) : 0;
+    const end = match ? Number(match[2]) : data.length - 1;
+    const headers = { ETag: quote(hash(data)), 'Content-Length': String(end - start + 1) };
+    if (range) headers['Content-Range'] = `bytes ${start}-${end}/${data.length}`;
+    requested.push({ path, range });
+    await route.fulfill({ status: range ? 206 : 200, headers, body: Buffer.from(data.subarray(start, end + 1)) });
+  });
+
+  await openViewer(page, servers, storeUrl);
+  await page.evaluate((url) => {
+    window.previousStore = window.chronozarr.viewer.store;
+    const input = document.getElementById('open-store-url');
+    input.value = url;
+    input.form.requestSubmit();
+  }, storeUrl);
+  await page.waitForFunction(() => {
+    const { viewer } = window.chronozarr;
+    return viewer.store && viewer.store !== window.previousStore && viewer.paintedT >= 0;
+  });
+  await page.evaluate(() => { window.chronozarr.viewer.store.holdDemand(); });
+  requested.length = 0;
+  await clickStorePixel(page, x, y);
+  await expect(page.locator('#chart-status')).toHaveText(/^19 of 19 timesteps · click to jump$/);
+  expect(requested.some(({ path }) => path === snapshot.indexPath + '/manifest.json')).toBe(true);
+});

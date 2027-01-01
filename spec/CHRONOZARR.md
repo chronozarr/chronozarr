@@ -451,9 +451,9 @@ A reader MUST make each deviation it read through available to its caller as a n
 
 ### 9.1 Profile and version rejection
 
-A conforming reader MUST first GET `{store}/zarr.json` (or open the equivalent local root metadata) and check `attributes.chronozarr.spec_version`. It MUST accept `"0.3.0"` and `"0.4.0"`, and any patch version of either minor, such as `"0.3.1"`, noting that it does not know that version. It MUST reject any other or missing value before producing data. The error MUST name the unsupported or missing version and the versions accepted. It SHOULD say what to do: a v0.2 store is converted with `chronozarr convert`, and a store of a later version needs a later reader. For example: `Unsupported chronozarr spec_version 0.2.0; expected 0.3.0 or 0.4.0. Convert a v0.2 store with chronozarr convert before opening it.`
+A conforming reader MUST first GET `{store}/zarr.json` (or open the equivalent local root metadata) and check `attributes.chronozarr.spec_version`. It MUST accept `"0.3.0"` and `"0.4.0"`, and any patch version of either minor, such as `"0.3.1"`, noting that it does not know that version. It MUST reject any other or missing value before producing data. The error MUST name the unsupported or missing version and the versions accepted. It SHOULD say what to do: a v0.2 store must be rebuilt from the original source rasters with `chronozarr convert`, and a store of a later version needs a later reader. For example: `Unsupported chronozarr spec_version 0.2.0; expected 0.3.0 or 0.4.0. Rebuild a v0.2 store from the original source rasters with chronozarr convert before opening it.`
 
-Readers of this document do not read v0.2 stores. A v0.2 store is converted first. There is no dual-version parser, automatic URL fallback, legacy band-string scale inference or legacy multiscales-list path. The conversion operation is outside the normal reader contract.
+Readers of this document do not read v0.2 stores. A v0.2 store must be rebuilt from source data first. There is no dual-version parser, automatic URL fallback, legacy band-string scale inference or legacy multiscales-list path.
 
 Readers MUST enforce the ordinary-value baseline and inherited Z extension rules before returning measurements. Mandatory-extension handling is inherited from Z, Extensions. This profile does not substitute an ignorable attribute flag for that mechanism.
 
@@ -510,7 +510,7 @@ A reader MUST refuse a level whose geometry, CRS, dimension names, time array or
 
 ## 10. Changes from 0.3 and 0.2
 
-These tables are informative. They list the removals and changes. Retained chronozarr requirements are normative in §§1–9. v0.2 stores require explicit conversion. They are not baseline reader inputs.
+These tables are informative. They list the removals and changes. Retained chronozarr requirements are normative in §§1–9. v0.2 stores must be rebuilt from source data. They are not baseline reader inputs.
 
 ### Changes from 0.3.0
 
@@ -536,7 +536,7 @@ Every 0.3.0 store remains valid. A reader of this document opens it unchanged.
 
 | v0.2 rule or surface | Removal / change in v0.3.0 | New section / authority |
 |---|---|---|
-| Version `0.2.x`, acceptance of `0.1.x` and `0.2.x` | Exact `0.3.0` draft version. Every other or missing value is rejected with `chronozarr convert` guidance. No automatic legacy fallback. | §§3.2, 9.1. |
+| Version `0.2.x`, acceptance of `0.1.x` and `0.2.x` | Exact `0.3.0` draft version. Every other or missing value is rejected with guidance to rebuild v0.2 stores from source data with `chronozarr convert`. No automatic legacy fallback. | §§3.2, 9.1. |
 | Two temporal storage modes and required support for both | Removed. Every array holds ordinary true values. No temporal mode declaration or mode-dependent dtype eligibility. | §§0.4, 1, 4.1. |
 | Star-delta anchors, anchor interval/indices, reference map and reference-distance rules | Removed entirely from baseline storage and reader requirements. | §§0.4, 1, 9.3. |
 | Modular residual representation, reconstruction, clamp/overflow policy and residual-specific nodata handling | Removed. Only standard Zarr codec decoding remains. | §§1, 4.1, 9.3; Z/I. |

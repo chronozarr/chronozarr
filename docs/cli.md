@@ -12,6 +12,8 @@ Run `chronozarr <command> --help` for every option. In a uv project, run `uv run
 | `encode INPUT OUT` | Writes a store in memory from a Zarr variable or `.nc` file with literal `(time, band, y, x)` dimensions, or a quoted glob of GeoTIFFs. Use `convert` for existing raster and CF-encoded variables |
 | `append STORE INPUT` | Adds timesteps at the end of a store. See [Append timesteps](append.md) |
 | `bands STORE` | Lists the bands, the role each plays and the viewer products they allow. `--band-role B04=red` sets a band's `common_name`. `encode` and `convert` take the same flag. See [Band roles](python.md#band-roles-and-the-first-view) |
+| `prepare-history SOURCE OUTPUT` | Writes an immutable snapshot generation containing `store.zarr` and a byte-range `history` index (`exact-pixel-history-v1`). See [Publish a permanent link](publish.md#exact-pixel-history-snapshots) |
+| `prepare-overview-history SOURCE OUTPUT --store-url URL` | Packs selected overview levels (`--level`, default all) of an immutable generation into an `overview-pixel-history-v1` packet index. See [Exact overview histories](publish.md#exact-overview-histories) |
 
 ## Check
 
@@ -45,7 +47,9 @@ Run `chronozarr <command> --help` for every option. In a uv project, run `uv run
 | `notebook` | `chronozarr.view(store)` for Jupyter. See [notebooks](notebooks.md) |
 | `netcdf`, `dask` | NetCDF input (with cftime) and dask arrays |
 | `cftime` | Zarr time axes on a `360_day`, `noleap`, `all_leap` or `julian` calendar, without a NetCDF reader |
+| `icechunk` | Snapshot-pinned conversion of anonymous Icechunk repositories (Python 3.12+). See [Convert an Icechunk selection](icechunk.md) |
 | `s3` | Listing of an `s3://` prefix for `convert` |
 | `publish`, `publish-gcs`, `publish-azure` | The SDK that `publish` uses for S3 or R2, Google Cloud Storage or Azure. See [Publish a permanent link](publish.md) |
+| `leafmap`, `geemap` | MapLibre layer helpers for Leafmap and geemap notebooks |
 
 `link --lonlat` needs no projection library for a store that declares only `EPSG:4326`. A stored WKT2 or PROJJSON definition takes precedence over its authority code; interpreting it or proving it equivalent to that code needs pyproj from the `geo` extra. This includes a geographic store with redundant WKT2. `--xy` and links without a centre remain usable without pyproj.
