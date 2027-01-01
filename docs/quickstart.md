@@ -18,24 +18,24 @@ The sample uses a year of Sentinel-2 images of the Ucayali River in Peru.
 
 ## 1. Install
 
-**Package version — 0.5.3.** See the [release notes](release-0.5.3.md) or [install from source](development.md).
+**Package version — 0.6.0.** See the [release notes](release-0.6.0.md) or [install from source](development.md).
 
 Install [uv](https://docs.astral.sh/uv/getting-started/installation/), then run these commands in a terminal.
 
 ```bash
-uv tool install --python 3.13 'chronozarr[geo]==0.5.3'
+uv tool install --python 3.13 'chronozarr[geo]==0.6.0'
 chronozarr --version
 ```
 
-uv installs the `chronozarr` command on your `PATH` and uses Python 3.13, downloading it if needed. This avoids selecting an older Python already on your computer. The second command prints `chronozarr, version 0.5.3`. On macOS the first command after an install can take 10 to 25 seconds while the system checks the new files. Later commands start in about a second.
+uv installs the `chronozarr` command on your `PATH` and uses Python 3.13, downloading it if needed. This avoids selecting an older Python already on your computer. The second command prints `chronozarr, version 0.6.0`. On macOS the first command after an install can take 10 to 25 seconds while the system checks the new files. Later commands start in about a second.
 
 chronozarr supports Python 3.11 and newer; this page uses 3.13. The `geo` extra adds GeoTIFF support. NetCDF files need the `netcdf` extra as well; see the [NetCDF guide](convert.md#from-netcdf-or-zarr). To install with pip instead, use an environment with Python 3.11 or newer, such as a virtual environment or a conda environment:
 
 ```bash
-python -m pip install 'chronozarr[geo]==0.5.3'
+python -m pip install 'chronozarr[geo]==0.6.0'
 ```
 
-If you already use a uv project, run `uv add 'chronozarr[geo]==0.5.3'` in the project. Then put `uv run` in front of each `chronozarr` command on this page.
+If you already use a uv project, run `uv add 'chronozarr[geo]==0.6.0'` in the project. Then put `uv run` in front of each `chronozarr` command on this page.
 
 ## 2. Get a dated raster series
 
@@ -152,10 +152,10 @@ uv init --bare --python 3.13
 Then install the library in that project:
 
 ```bash
-uv add 'chronozarr==0.5.3'
+uv add 'chronozarr==0.6.0'
 ```
 
-Use `uv run python` to start Python in the same folder. Use `uv run python your_script.py` to run a script. The `"my_store"` path below is relative to that folder. To use an existing Python 3.11+ environment instead, run `python -m pip install 'chronozarr==0.5.3'` there. A notebook must use that environment as its kernel.
+Use `uv run python` to start Python in the same folder. Use `uv run python your_script.py` to run a script. The `"my_store"` path below is relative to that folder. To use an existing Python 3.11+ environment instead, run `python -m pip install 'chronozarr==0.6.0'` there. A notebook must use that environment as its kernel.
 
 ```python
 import xarray as xr

@@ -1,6 +1,6 @@
 # chronozarr on MapLibre
 
-This page describes npm **0.5.2**, paired with Python **0.5.2**. Install it with `npm install chronozarr@0.5.2`, or use a [source checkout](../../docs/development.md). It reads supported spec 0.3 and 0.4 stores, including supported non-EPSG CRS definitions. Package installation and deployment of the hosted viewer are separate.
+This page describes npm **0.6.0**, paired with Python **0.6.0**. Install it with `npm install chronozarr@0.6.0`, or use a [source checkout](../../docs/development.md). It reads supported spec 0.3 and 0.4 stores, including supported non-EPSG CRS definitions. Package installation and deployment of the hosted viewer are separate.
 
 `ChronozarrLayer` draws a store as a MapLibre GL JS custom layer. It uses `js/chronozarr/decoder.js` to open the store and chooses a pyramid level from the map zoom. Visible chunks become integer or float textures, and the fragment shader computes products from their bands.
 

@@ -25,11 +25,11 @@ window holds no valid pixel (a partial frame that ends before the box) is left o
 the manifest.
 
 Usage:
-    uv run --extra nisar python examples/nisar/ingest.py --bbox -114.82 32.50 -114.42 32.90 \
+    uv run --group nisar python examples/nisar/ingest.py --bbox -114.82 32.50 -114.42 32.90 \
         --name colorado_yuma
-    uv run --extra nisar python examples/nisar/ingest.py --bbox -114.82 32.50 -114.42 32.90 \
+    uv run --group nisar python examples/nisar/ingest.py --bbox -114.82 32.50 -114.42 32.90 \
         --name colorado_yuma --dry-run
-    uv run --extra nisar python examples/nisar/ingest.py --bbox -114.82 32.50 -114.42 32.90 \
+    uv run --group nisar python examples/nisar/ingest.py --bbox -114.82 32.50 -114.42 32.90 \
         --name colorado_yuma --track 5 --direction A --frame 18 --start 2026-01-01
 
 Output: <out-dir>/stores/<name>/<store> (the store; `--store` names it, nisar-gcov-v1 by

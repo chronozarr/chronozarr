@@ -1,6 +1,6 @@
 # Troubleshooting
 
-**Package version — 0.5.3.** Follow the [installation guide](quickstart.md#1-install) before using this reference. The [release notes](release-0.5.3.md) describe compatibility and changes since 0.5.2.
+**Package version — 0.6.0.** Follow the [installation guide](quickstart.md#1-install) before using this reference. The [release notes](release-0.6.0.md) describe compatibility and changes since 0.5.3.
 
 Find the step where the problem appears. Each row gives the message or symptom, its cause and the fix.
 
@@ -43,7 +43,6 @@ Find the step where the problem appears. Each row gives the message or symptom, 
 | `output ... and work directory ... must be separate` | Give the output and work directory separate paths, such as sibling directories |
 | `another conversion is already using` | Wait for that conversion to finish, or give the new conversion its own work directory and output path |
 | `.chronozarr-encode-*` remains after a forced stop | Once the writer has stopped, remove its private scratch directory from the work directory or beside the output to recover disk space. Keep `plan.json` and the staged timesteps if you intend to resume |
-| `.chronozarr-migrate-*` remains after a legacy migration is stopped | Once the migration has stopped, remove its private scratch directory beside the output and rerun the migration from the original store |
 | `holds an unfinished store` | An older converter wrote directly to this output path. Once that conversion has stopped, follow the message to remove the partial store and resume the original plan where supported. For a different input or plan, keep the existing staging directory and use `--work-dir` to choose a new one |
 | `reading a NetCDF4 file needs h5netcdf and h5py`. Older releases print xarray's `found the following matches with the input file in xarray's IO backends`, or `No module named 'h5py'` | Include `netcdf` in the [installation guide](quickstart.md#1-install). A classic NetCDF3 file (it starts with `CDF`) needs `scipy` instead: add `--with scipy` to the tool installation, or add scipy to the analysis environment. See [From NetCDF or Zarr](convert.md#from-netcdf-or-zarr) |
 | `the time coordinate 'time' uses the 360_day calendar, which needs cftime` (also `noleap`, `all_leap`, `julian`). Older releases print xarray's `unable to decode time units ... installing cftime` | Include `cftime` or `netcdf` in the [installation guide](quickstart.md#1-install). Package 0.4.1 has no `cftime` extra or calendar-mapping option. See [Climate model calendars](convert.md#climate-model-calendars) |
@@ -60,8 +59,8 @@ A store whose CRS has no EPSG code, such as a Lambert conformal conic or a sinus
 
 | Message | Cause and fix |
 |---|---|
-| `chronozarr.spec_version: unsupported or missing version '0.4.0'; expected 0.3.0; use chronozarr convert before opening with a v0.3 reader` | The installed chronozarr is 0.4.1 or older and cannot read this custom-CRS store. Install 0.5.3 with the [installation guide](quickstart.md#1-install), then check that `chronozarr --version` reports `0.5.3`. Keep the existing store; it needs no conversion |
-| `not a valid chronozarr store: unsupported spec_version 0.4.0; use chronozarr convert to convert this store to v0.3` in the viewer or the JavaScript package | Install the npm 0.5.3 [viewer bundle](viewer-distribution.md). The hosted viewer changes when the site is deployed; a Python package install does not update it. An npm 0.4.1 viewer needs a package upgrade to read this store |
+| `chronozarr.spec_version: unsupported or missing version '0.4.0'; expected 0.3.0; use chronozarr convert before opening with a v0.3 reader` | The installed chronozarr is 0.4.1 or older and cannot read this custom-CRS store. Install 0.6.0 with the [installation guide](quickstart.md#1-install), then check that `chronozarr --version` reports `0.6.0`. Keep the existing store; it needs no conversion |
+| `not a valid chronozarr store: unsupported spec_version 0.4.0; use chronozarr convert to convert this store to v0.3` in the viewer or the JavaScript package | Install the npm 0.6.0 [viewer bundle](viewer-distribution.md). The hosted viewer changes when the site is deployed; a Python package install does not update it. An npm 0.4.1 viewer needs a package upgrade to read this store |
 | `unsupported or missing version '0.2.0'` | The store is v0.2, which is no longer supported. Rebuild the store from the original source data with `chronozarr convert` |
 | `unsupported or missing version` with a version later than 0.4.0 | The store was written by a newer chronozarr. Upgrade chronozarr |
 | `cannot read the CRS ... Pass an authority code such as EPSG:32631 or WKT2 text` | `encode` was given a CRS it could not parse. Pass `EPSG:xxxxx`, or WKT2 text. WKT1, PROJJSON and PROJ strings need pyproj to be converted: install it, or convert the CRS to WKT2 yourself |

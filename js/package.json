@@ -1,6 +1,6 @@
 {
   "name": "chronozarr",
-  "version": "0.5.3",
+  "version": "0.6.0",
   "description": "Read chronozarr v0.3 and v0.4 stores in the browser and Node, draw them on MapLibre GL JS, and self-host the chronozarr viewer",
   "homepage": "https://chronozarr.org/reference/javascript",
   "keywords": [

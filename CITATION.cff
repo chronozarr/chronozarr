@@ -2,7 +2,7 @@ cff-version: 1.2.0
 message: "If you use chronozarr in your work, please cite it using the metadata below."
 type: software
 title: chronozarr
-version: 0.5.2
+version: 0.6.0
 license: Apache-2.0
 repository-code: "https://github.com/chronozarr/chronozarr"
 url: "https://chronozarr.org"
