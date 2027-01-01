@@ -1,13 +1,9 @@
-"""v0.3 ordinary values, version boundaries, and independent legacy migration checks."""
+"""v0.3 ordinary values and version boundary checks."""
 
 from __future__ import annotations
 
 import json
-import os
-import shutil
-import stat
 import warnings
-from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -18,9 +14,8 @@ from zarr.errors import ZarrUserWarning
 from zarr.storage import LocalStore
 
 import chronozarr
-from chronozarr import _convert_legacy, schema
+from chronozarr import schema
 from chronozarr.convert import convert
-from chronozarr.crs import Crs
 from tests.narrow import array_at, attrs_block, required
 from tests.synthetic import build_store, make_da, make_truth, reference_reduce
 from tests.test_reads import CountingStore
@@ -104,174 +99,21 @@ def test_removed_options_are_not_accepted(tmp_path, flag, value):
         chronozarr.encode(make_da(make_truth(2, 1, 4, 4)), tmp_path / "s", **{flag: value})
 
 
-@pytest.mark.parametrize("shard", [False, True])
 @pytest.mark.parametrize("encoding", ["none", "star-delta"])
-def test_exact_legacy_conversion_preserves_existing_overviews(tmp_path, shard, encoding):
-    source = tmp_path / "old"
-    truth = make_truth(7, 2, 9, 11)
-    mask = np.ones((7, 9, 11), dtype="uint8")
-    mask[:, -2:, -2:] = 0
-    coverage = np.full(mask.shape, 23, dtype="uint8")
-    chronozarr.encode(
-        make_da(truth),
-        source,
-        mask=mask,
-        coverage=coverage,
-        chunk_size=4,
-        shard=shard,
-        shard_time=3 if shard else None,
-        provenance={"sources": ["synthetic"], "composite": "none", "gap_fill": "none"},
-    )
+def test_convert_refuses_v02_store_with_actionable_error(tmp_path, encoding):
+    source, destination = tmp_path / "old", tmp_path / "new"
+    build_store(source, make_truth(2, 1, 8, 8), shard=False, chunk_size=4, volatility=False)
     root = zarr.open_group(source, mode="r+", use_consolidated=False)
     meta = attrs_block(root, "chronozarr")
-    meta["spec_version"] = "0.2.0"
-    comparisons = [0, 3, 6]
-    refs = {
-        t: min(comparisons, key=lambda q: (abs(t - q), q))
-        for t in range(7)
-        if t not in comparisons
-    }
-    # Valid non-nearest reference tests conversion of appended v0.2 stores.
-    refs[2] = 0
-    meta["temporal"] = {"encoding": encoding}
-    if encoding == "star-delta":
-        meta["temporal"].update(
-            anchor_interval=3,
-            anchor_indices=comparisons,
-            delta_reference={str(t): q for t, q in refs.items()},
-        )
-    expected = []
-    for k in range(len(meta["levels"])):
-        array = schema.get_array(schema.get_group(root, str(k), "old"), "data", "old")
-        values = np.asarray(array[:])
-        # Perturb a legacy overview: migration must preserve it rather than recompute.
-        if k:
-            values[2, 1, 0, 0] += 7
-        expected.append(values.copy())
-        if encoding == "star-delta":
-            original = values.copy()
-            for t, q in refs.items():
-                np.subtract(original[t], original[q], out=values[t])
-        array[:] = values
-    root.attrs.update(
-        {
-            "chronozarr": meta,
-            "multiscales": [
-                {"datasets": [{"path": str(k), "crs": meta["crs"]} for k in range(len(expected))]}
-            ],
-        }
-    )
+    meta.update(spec_version="0.2.0", temporal={"encoding": encoding})
+    root.attrs["chronozarr"] = meta
     consolidate(source)
-    source_bytes = {
-        str(p.relative_to(source)): p.read_bytes() for p in source.rglob("*") if p.is_file()
-    }
-    report = convert(source, tmp_path / "new")
-    assert report.encode is not None
-    assert (report.encode.codec, report.encode.level) == ("zstd", 5)
-    assert chronozarr.validate(tmp_path / "new") == []
-    new = chronozarr.open_store(tmp_path / "new")
-    for k, values in enumerate(expected):
-        assert new.to_xarray(k).values.tobytes() == values.tobytes()
-        for name in ("mask", "coverage", "time", "band", "x", "y"):
-            old = schema.get_array(schema.get_group(root, str(k), "old"), name, "old")
-            dest = schema.get_array(
-                schema.get_group(zarr.open_group(tmp_path / "new"), str(k), "new"), name, "new"
-            )
-            assert np.array_equal(old[:], dest[:])
-    assert source_bytes == {
-        str(p.relative_to(source)): p.read_bytes() for p in source.rglob("*") if p.is_file()
-    }
-    if encoding == "none":
-        for key, value in source_bytes.items():
-            if "/c/" in key:
-                assert (tmp_path / "new" / key).read_bytes() == value
 
-
-def _plain_legacy_store(path, truth):
-    build_store(path, truth, shard=False, chunk_size=4, volatility=False)
-    root = zarr.open_group(path, mode="r+", use_consolidated=False)
-    meta = attrs_block(root, "chronozarr")
-    meta.update(spec_version="0.2.0", temporal={"encoding": "none"})
-    root.attrs.update(
-        {
-            "chronozarr": meta,
-            "multiscales": [{"datasets": [{"path": str(k)} for k in range(len(meta["levels"]))]}],
-        }
-    )
-    consolidate(path)
-
-
-@pytest.mark.parametrize("fail_migration", [False, True], ids=["copy", "cleanup"])
-def test_legacy_migration_leaves_a_competing_store_byte_identical(
-    tmp_path, monkeypatch, fail_migration
-):
-    source, destination, competitor = (tmp_path / name for name in ("old", "new", "competitor"))
-    truth = make_truth(2, 1, 8, 8)
-    _plain_legacy_store(source, truth)
-    build_store(competitor, truth + 1000, shard=False, chunk_size=4, volatility=False)
-
-    def files(path: Path):
-        return {p.relative_to(path): p.read_bytes() for p in path.rglob("*") if p.is_file()}
-
-    expected = files(competitor)
-    original = files(source)
-
-    def publish_competitor():
-        if destination.exists():
-            destination.rename(tmp_path / "displaced")
-        competitor.rename(destination)
-
-    if fail_migration:
-        failed = False
-        remove = shutil.rmtree
-
-        def fail_verify(*args):
-            nonlocal failed
-            failed = True
-            raise RuntimeError("migration verification failed")
-
-        def publish_then_remove(path, *args, **kwargs):
-            if failed and competitor.exists():
-                publish_competitor()
-            return remove(path, *args, **kwargs)
-
-        monkeypatch.setattr(_convert_legacy, "verify", fail_verify)
-        monkeypatch.setattr(shutil, "rmtree", publish_then_remove)
-        with pytest.raises(RuntimeError, match="migration verification failed"):
-            convert(source, destination)
-    else:
-        copy = shutil.copytree
-
-        def publish_then_copy(src, dst, *args, **kwargs):
-            if Path(src) == source:
-                publish_competitor()
-            return copy(src, dst, *args, **kwargs)
-
-        monkeypatch.setattr(shutil, "copytree", publish_then_copy)
-        with pytest.raises(FileExistsError, match="stores are immutable"):
-            convert(source, destination)
-
-    assert files(destination) == expected
-    assert chronozarr.validate(destination) == []
-    np.testing.assert_array_equal(
-        chronozarr.open_store(destination).to_xarray().values, truth + 1000
-    )
-    assert files(source) == original
-    assert list(tmp_path.glob(".chronozarr-migrate-*")) == []
-
-
-@pytest.mark.skipif(os.name == "nt", reason="Windows rename requires an absent output")
-def test_legacy_migration_preserves_a_preexisting_directory_mode(tmp_path):
-    source, destination = tmp_path / "old", tmp_path / "new"
-    truth = make_truth(2, 1, 8, 8)
-    _plain_legacy_store(source, truth)
-    source.chmod(0o755)
-    destination.mkdir(mode=0o700)
-
-    convert(source, destination)
-
-    assert stat.S_IMODE(destination.stat().st_mode) == 0o700
-    np.testing.assert_array_equal(chronozarr.open_store(destination).to_xarray().values, truth)
+    with pytest.raises(
+        ValueError, match=r"v0\.2 stores are no longer migrated.*chronozarr convert"
+    ):
+        convert(source, destination)
+    assert not destination.exists()
 
 
 def test_native_xarray(tmp_path):
@@ -391,75 +233,3 @@ def test_unknown_ignorable_extension_does_not_block_reader(tmp_path):
     manifest.write_text(json.dumps(metadata))
     assert np.array_equal(chronozarr.open_store(path).read(1), truth[1])
     assert schema.validate(path) == []
-
-
-@pytest.mark.parametrize("shard", [False, True])
-def test_legacy_null_nodata_replaces_all_copied_attributes(tmp_path, shard):
-    source, destination = tmp_path / "old", tmp_path / "new"
-    truth = make_truth(3, 2, 9, 11).astype("uint8")
-    mask = np.ones((3, 9, 11), dtype="uint8")
-    coverage = np.full(mask.shape, 100, dtype="uint8")
-    chronozarr.encode(
-        make_da(truth),
-        source,
-        nodata=None,
-        mask=mask,
-        coverage=coverage,
-        volatility=True,
-        chunk_size=4,
-        n_lods=2,
-        shard=shard,
-    )
-    root = zarr.open_group(source, mode="r+", use_consolidated=False)
-    meta = attrs_block(root, "chronozarr")
-    meta.update(spec_version="0.2.0", temporal={"encoding": "none"})
-    root.attrs.update(
-        {
-            "chronozarr": meta,
-            "multiscales": [{"datasets": [{"path": str(k)} for k in range(2)]}],
-            "legacy_only": "copied root",
-        }
-    )
-    for k in range(2):
-        group = schema.get_group(root, str(k), "old")
-        group.attrs["legacy_only"] = "copied group"
-        for name in ("data", "mask", "coverage", "time", "band", "x", "y"):
-            array = schema.get_array(group, name, "old")
-            array.attrs["legacy_only"] = "copied array"
-            if name in ("data", "mask", "coverage"):
-                array.attrs.update({"nodata": None, "temporal": {"encoding": "none"}})
-    schema.get_array(root, "volatility", "old").attrs["legacy_only"] = "copied metric"
-    consolidate(source)
-    convert(source, destination)
-    assert chronozarr.validate(destination) == []
-    migrated = zarr.open_group(destination, mode="r", use_consolidated=False)
-    assert attrs_block(migrated, "chronozarr")["nodata"] is None
-    assert set(migrated.attrs) == {"chronozarr", "multiscales", "zarr_conventions"}
-    for k in range(2):
-        group = schema.get_group(migrated, str(k), "new")
-        attrs = schema.parse_level_attrs(group.attrs.asdict(), "new")
-        assert group.attrs.asdict() == attrs.to_attrs()
-        for name in ("data", "mask", "coverage"):
-            array = schema.get_array(group, name, "new")
-            assert "nodata" not in array.attrs
-            height, width = array.shape[-2:]
-            assert array.attrs.asdict() == schema.data_array_attrs(
-                Crs.from_string(required(attrs.crs)).with_wkt2(),
-                attrs.transform,
-                height,
-                width,
-                None,
-                dimensions=schema.DIMENSIONS if name == "data" else schema.PLANE_DIMENSIONS,
-            )
-        for name in ("time", "band", "x", "y"):
-            expected = {"_ARRAY_DIMENSIONS": [name]}
-            if name == "time":
-                expected.update(units=schema.TIME_UNITS, calendar=schema.TIME_CALENDAR)
-            assert schema.get_array(group, name, "new").attrs.asdict() == expected
-    assert schema.get_array(migrated, "volatility", "new").attrs.asdict() == {
-        "_ARRAY_DIMENSIONS": ["row", "col"]
-    }
-    assert np.array_equal(chronozarr.open_store(destination).read(1), truth[1])
-    assert (
-        schema.get_array(schema.get_group(root, "0", "old"), "data", "old").attrs["nodata"] is None
-    )  # Source metadata stays untouched.

@@ -745,8 +745,8 @@ def read_chronozarr(block: Any, found: Findings, where: str = "chronozarr") -> C
             raise _fail(
                 f"{where}.spec_version",
                 f"unsupported or missing version {version!r}; expected "
-                f"{' or '.join(SPEC_VERSIONS)}; a v0.2 store needs chronozarr convert, a newer "
-                "store needs a newer chronozarr",
+                f"{' or '.join(SPEC_VERSIONS)}; rebuild older stores from source with "
+                "chronozarr convert, or upgrade chronozarr for a newer store",
             )
         found.must(
             f"{where}.spec_version",

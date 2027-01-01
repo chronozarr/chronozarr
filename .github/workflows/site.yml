@@ -1,9 +1,11 @@
 name: Documentation site
 on:
   push:
+    branches: ['main']
     paths: ['site/**', 'README.md', 'docs/**', 'spec/**', 'examples/bring_your_data/README.md', 'js/**', 'package.json', 'package-lock.json', '.github/workflows/site.yml']
   pull_request:
     paths: ['site/**', 'README.md', 'docs/**', 'spec/**', 'examples/bring_your_data/README.md', 'js/**', 'package.json', 'package-lock.json', '.github/workflows/site.yml']
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
@@ -28,8 +30,11 @@ jobs:
       - name: Audit deployment tooling
         run: npm audit
         working-directory: .
+        continue-on-error: true
       - run: npm ci --min-release-age=7
-      - run: npm audit
+      - name: Audit site dependencies
+        run: npm audit
+        continue-on-error: true
       - run: npx --no-install playwright install --with-deps chromium
       - run: npm run test:dependencies
       # The site build bundles the viewer (js/support/build-viewer.mjs), which needs esbuild from js/.

@@ -24,7 +24,7 @@ The pipeline has the following limits:
 
 - A checkout of the repository. The example is a set of scripts in the repository, not an installed command. Run `git clone --depth 1 https://github.com/chronozarr/chronozarr` and work from its root.
 - [uv](https://docs.astral.sh/uv/) and Python 3.11 or newer (the repository pins 3.13 in `.python-version`).
-- `uv sync --extra ingest`, which adds `rasterio`, `pystac-client`, `planetary-computer` and `pyyaml`.
+- `uv sync --group ingest`, which adds `rasterio`, `pystac-client`, `planetary-computer` and `pyyaml`.
 - Network access to `planetarycomputer.microsoft.com` and the storage hosts it signs URLs for.
 - Disk for the monthly files and the store: 12 months of a 5 km box took 19.5 MB plus 25.2 MB, and one month of a 27 km box 45.3 MB plus 62.1 MB (see [Resource budget](#resource-budget)).
 

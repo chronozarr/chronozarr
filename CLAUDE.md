@@ -38,14 +38,14 @@ docs/                     user guides: hosting.md (overview), publish.md, hostin
                           evidence.md holds measurements and dated observations. site/scripts/sync-content.mjs publishes these on chronozarr.org
 deploy/                   README.md (R2 bucket + Worker publishing), r2-cors.json
 scripts/reencode_aoi.py   monthly mosaics in data/mosaics/<aoi> -> chronozarr store
-examples/sentinel2_pc/    Sentinel-2 monthly median ingest from Planetary Computer (optional extra `ingest`)
+examples/sentinel2_pc/    Sentinel-2 monthly median ingest from Planetary Computer (dependency group `ingest`)
 data/                     gitignored: mosaics/, stores/, spike/ (P0 fixtures)
 ```
 
 ## Run
 
 ```bash
-uv sync --locked                   # includes the dev group; add --extra ingest for the Sentinel-2 example
+uv sync --locked                   # includes the dev group; add --group ingest for the Sentinel-2 example
 uv run pytest -q -m unit
 cd js && node --test
 cd js && npx playwright test                                  # browser specs on the sources

@@ -503,6 +503,25 @@ def _sample_indices(n: int) -> list[int]:
     return sorted({0, n // 2, n - 1})[:SAMPLE_TIMESTEPS]
 
 
+def _refuse_legacy_store(source_path: str | Path | IcechunkInput) -> None:
+    if isinstance(source_path, IcechunkInput):
+        return
+    manifest = Path(str(source_path)) / "zarr.json"
+    if not manifest.is_file():
+        return
+    try:
+        doc = json.loads(manifest.read_text())
+    except (OSError, ValueError):
+        return
+    attrs = doc.get("attributes") if isinstance(doc, Mapping) else None
+    cz = attrs.get("chronozarr") if isinstance(attrs, Mapping) else None
+    if isinstance(cz, Mapping) and (cz.get("spec_version") == "0.2.0" or "temporal" in cz):
+        raise ValueError(
+            f"{source_path}: v0.2 stores are no longer migrated in place; rebuild from the "
+            "original source data with `chronozarr convert`"
+        )
+
+
 def plan_conversion(
     source_path: str | Path | IcechunkInput,
     *,
@@ -631,55 +650,27 @@ def plan_conversion(
             source.kind = "dated GeoTIFF" if tiffs_only else "dated raster"
             source.kind += " tiles" if mosaic_tiles else "s"
     else:
-        from chronozarr._convert_legacy import LegacySource, legacy_metadata
-
-        metadata = (
-            None if is_icechunk or netcdf_files is not None else legacy_metadata(source_path)
-        )
-        if metadata is not None:
-            source = LegacySource(text)
-            if (
-                any(
-                    v is not None
-                    for v in (
-                        variable,
-                        dims,
-                        crs,
-                        transform,
-                        shape,
-                        resampling,
-                        mask_var,
-                        bounds,
-                        calendar_to_gregorian,
-                        scale,
-                        offset,
-                    )
-                )
-                or nodata != "auto"
-            ):
-                raise ValueError(
-                    "legacy migration preserves source metadata; input overrides are forbidden"
-                )
+        if not is_icechunk and netcdf_files is None:
+            _refuse_legacy_store(source_path)
         if transform is not None or shape is not None or resampling is not None or bounds:
             raise ValueError(
                 "--transform, --shape, --bounds and --resampling apply to manifests of COGs or "
                 "image frames; a Zarr or NetCDF input keeps the grid of its x/y coordinates "
                 "(--crs only declares its CRS)"
             )
-        if metadata is None:
-            source = XarraySource(
-                source_path if is_icechunk else text,
-                variable,
-                _parse_dims(dims),
-                crs,
-                nodata,
-                mask_var,
-                calendar_to_gregorian,
-                files=netcdf_files,
-                scale=scale,
-                offset=offset,
-                resume=resume,
-            )
+        source = XarraySource(
+            source_path if is_icechunk else text,
+            variable,
+            _parse_dims(dims),
+            crs,
+            nodata,
+            mask_var,
+            calendar_to_gregorian,
+            files=netcdf_files,
+            scale=scale,
+            offset=offset,
+            resume=resume,
+        )
 
     if not isinstance(source, XarraySource) and (scale is not None or offset is not None):
         bands, said = override_scaling(source.info.bands, scale, offset)
@@ -688,13 +679,7 @@ def plan_conversion(
     info = source.info
     n_time = len(source.times)
     timestep_bytes = info.n_band * info.grid.height * info.grid.width * info.dtype.itemsize
-    from chronozarr._convert_legacy import LegacySource
-
-    shapes = (
-        [tuple(a.shape[2:]) for a in source.data]
-        if isinstance(source, LegacySource)
-        else schema.level_shapes(info.grid.height, info.grid.width, chunk_size, n_lods)
-    )
+    shapes = schema.level_shapes(info.grid.height, info.grid.width, chunk_size, n_lods)
     pyramid = sum(h * w for h, w in shapes) / (info.grid.height * info.grid.width)
     plan = Plan(
         source=source,
@@ -718,17 +703,16 @@ def plan_conversion(
         plan.sample_read_s = float(np.mean(seconds))
         plan.sample_ratio = _sample_ratio(list(plan.samples.values()), chunk_size)
         plan.est_output_bytes = int(plan.raw_bytes * plan.sample_ratio * pyramid)
-        if not isinstance(source, LegacySource):  # a migration copies what the store holds
-            steps = list(plan.samples.values())
-            fills = likely_fills(steps, info)
-            refusals = [
-                *([fill_refusal(fills, len(steps), info)] if nodata == "auto" else []),
-                *([scale_refusal(steps, info)] if scale is None else []),
-            ]
-            if any(refusals):
-                raise ValueError("\n".join(r for r in refusals if r))
-            plan.value_range = range_line(steps, info)
-            plan.fill = fill_line(fills, len(steps), info, nodata)
+        steps = list(plan.samples.values())
+        fills = likely_fills(steps, info)
+        refusals = [
+            *([fill_refusal(fills, len(steps), info)] if nodata == "auto" else []),
+            *([scale_refusal(steps, info)] if scale is None else []),
+        ]
+        if any(refusals):
+            raise ValueError("\n".join(r for r in refusals if r))
+        plan.value_range = range_line(steps, info)
+        plan.fill = fill_line(fills, len(steps), info, nodata)
     return plan
 
 
@@ -1242,7 +1226,7 @@ def convert(
 
     `band_roles` maps band names of the source to a STAC common name (`{"B04": "red"}`; "none"
     clears one) and writes it as the band's `common_name` (see `chronozarr.bands`). An unknown
-    band or role fails before any pixel is read. A v0.2 migration keeps its bands and refuses it.
+    band or role fails before any pixel is read.
 
     `on_plan` receives the `Plan` (sizes, estimates) before any data is staged; `dry_run` stops
     there. Timesteps are staged under `work_dir` (default `<out>.convert-work` beside `out`):
@@ -1327,12 +1311,8 @@ def convert(
         raise
     if interrupted is not None:
         raise _unfinished_store_error(out_path, interrupted, plan)
-    from chronozarr._convert_legacy import LegacySource, migrate
-
-    if (
-        not dry_run
-        and not isinstance(plan.source, LegacySource)
-        and (destination.is_relative_to(locked_work) or locked_work.is_relative_to(destination))
+    if not dry_run and (
+        destination.is_relative_to(locked_work) or locked_work.is_relative_to(destination)
     ):
         raise ValueError(
             f"conversion output {out_path} and work directory {work} must be separate"
@@ -1348,32 +1328,6 @@ def convert(
         on_plan(plan)
     if dry_run:
         return ConvertReport(plan, None, 0, 0, 0.0, 0.0)
-
-    if isinstance(plan.source, LegacySource):
-        if band_roles:
-            raise ValueError(
-                "legacy migration keeps the source's bands; migrate first, then set roles "
-                "with `chronozarr bands STORE --band-role NAME=ROLE`"
-            )
-        if encode_options:
-            # CLI passes writer defaults; migrations preserve the source layout and codecs.
-            defaults = {
-                "chunk_size": 512,
-                "codec": "zstd",
-                "level": None,
-                "volatility": False,
-                "shard": False,
-                "shard_time": None,
-                "n_lods": None,
-                "workers": None,
-            }
-            if any(k not in defaults or v != defaults[k] for k, v in encode_options.items()):
-                raise ValueError(
-                    "legacy migration preserves chunks; writer overrides are forbidden"
-                )
-        started = time.perf_counter()
-        report = migrate(plan.source, target, progress, _destination=destination)
-        return ConvertReport(plan, report, 0, 0, 0, time.perf_counter() - started)
 
     locked_work.parent.mkdir(parents=True, exist_ok=True)
     with _work_lock(locked_work):

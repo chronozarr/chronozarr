@@ -9,7 +9,7 @@ Configure a free [NASA Earthdata login](https://urs.earthdata.nasa.gov) in a loc
 The public store `https://data.chronozarr.org/colorado_yuma/nisar-gcov-v2` is the Lower Colorado River at Yuma: Imperial and Laguna dams, Mittry Lake, the Gila confluence, the Yuma and Mexicali valleys and the border reach, 39 km by 46 km, from NISAR track 5 ascending, frame 18. It holds 26 provisional GCOV dates between 2025-12-04 and 2026-10-12, on a 12-day cycle with the 2026-08-01 acquisition missing, HH and HV at the product's 10 m posting. The frame's two earlier dates, 2025-10-29 (a partial frame) and 2025-11-22 (unfocused samples over the west), cover only half the box and are left out by `--start`. The recorded build used:
 
 ```sh
-uv sync --extra nisar
+uv sync --group nisar
 uv run python examples/nisar/ingest.py --bbox -114.82 32.50 -114.42 32.90 --name colorado_yuma \
     --start 2025-12-01 --end 2026-10-14 --track 5 --direction A --frame 18 \
     --workers 6 --store nisar-gcov-v2
