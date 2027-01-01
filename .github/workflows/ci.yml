@@ -2,6 +2,7 @@ name: CI
 
 on:
   push:
+    branches: ["main"]
   pull_request:
 
 permissions:
@@ -33,7 +34,7 @@ jobs:
           python-version: ${{ matrix.python-version }}
           enable-cache: true
       - name: Install locked dependencies
-        run: uv sync --locked --all-extras
+        run: uv sync --locked --all-extras --group ingest --group nisar
       - name: ruff check
         run: uv run ruff check src tests examples scripts
       - name: ruff format

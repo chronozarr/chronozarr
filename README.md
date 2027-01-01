@@ -100,7 +100,7 @@ The npm package has a DOM-free reader, a MapLibre layer, a GeoLibre plugin and t
 
 ## Versions
 
-Package versions and store format versions are independent. Packages 0.5.1 and later read both draft store formats. Stores with an EPSG code use **v0.3.0**. Stores without one use **v0.4.0**. To use a v0.2 store, convert it with `chronozarr convert OLD_STORE NEW_STORE`.
+Package versions and store format versions are independent. Packages 0.5.1 and later read both draft store formats. Stores with an EPSG code use **v0.3.0**. Stores without one use **v0.4.0**. Older v0.2 stores are not supported; rebuild them from the original source rasters with `chronozarr convert`.
 
 Use `chronozarr --version` for the installed package version. `chronozarr info my_store` reports the store's format version.
 

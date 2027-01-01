@@ -54,7 +54,7 @@ There are two version numbers:
 
 Use `chronozarr --version` to check the installed software. `chronozarr info my_store` reports the store's format version, which can be older than the software reading it.
 
-A package release does not change the stores that you already wrote. Package 0.5.3 reads and writes both v0.3 and v0.4 stores. A reader from package 0.4.1 or earlier refuses a v0.4 store; upgrade the reader and keep the store. To use a v0.2 store, convert it with `chronozarr convert OLD_STORE NEW_STORE`. The [release notes](release-0.5.3.md) list the changes in 0.5.3.
+A package release does not change the stores that you already wrote. Package 0.5.3 reads and writes both v0.3 and v0.4 stores. A reader from package 0.4.1 or earlier refuses a v0.4 store; upgrade the reader and keep the store. Older v0.2 stores must be rebuilt from the original source data with `chronozarr convert`. The [release notes](release-0.5.3.md) list the changes in 0.5.3.
 
 ## Next steps
 
