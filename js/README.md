@@ -1,6 +1,6 @@
 # chronozarr
 
-The npm package provides a browser and Node reader for [chronozarr](https://github.com/chronozarr/chronozarr) stores, a MapLibre GL JS layer and a self-hosted viewer. This guide uses npm **0.5.3**, paired with Python **0.5.3**. See the [release notes](https://chronozarr.org/reference/release-0.5.3) for changes and [source installation](https://chronozarr.org/guides/development) for development. Installing the package does not update the hosted viewer.
+The npm package provides a browser and Node reader for [chronozarr](https://github.com/chronozarr/chronozarr) stores, a MapLibre GL JS layer and a self-hosted viewer. This guide uses npm **0.6.0**, paired with Python **0.6.0**. See the [release notes](https://chronozarr.org/reference/release-0.6.0) for changes and [source installation](https://chronozarr.org/guides/development) for development. Installing the package does not update the hosted viewer.
 
 A chronozarr store is a Zarr v3 time series of rasters with a multiscale pyramid. The writer makes one object per chunk by default and can shard the chunks. A client reads one timestep of one map cell with one HTTP request. For an unsharded store that request is a plain `GET` of one chunk. For a sharded store it is one range read of a shard, once the shard index is cached.
 
@@ -13,7 +13,7 @@ The viewer loads nothing from a third-party host at runtime and uses no web font
 ## Install
 
 ```bash
-npm install chronozarr@0.5.3
+npm install chronozarr@0.6.0
 ```
 
 ```js
@@ -43,13 +43,13 @@ Without a bundler, map the names in an import map. For a released installation, 
 </script>
 ```
 
-or use the pinned 0.5.3 reader from a CDN:
+or use the pinned 0.6.0 reader from a CDN:
 
 ```html
 <script type="importmap">
 { "imports": {
-  "chronozarr": "https://cdn.jsdelivr.net/npm/chronozarr@0.5.3/chronozarr/decoder.js",
-  "chronozarr/maplibre": "https://cdn.jsdelivr.net/npm/chronozarr@0.5.3/maplibre/layer.js"
+  "chronozarr": "https://cdn.jsdelivr.net/npm/chronozarr@0.6.0/chronozarr/decoder.js",
+  "chronozarr/maplibre": "https://cdn.jsdelivr.net/npm/chronozarr@0.6.0/maplibre/layer.js"
 } }
 </script>
 ```
@@ -57,6 +57,7 @@ or use the pinned 0.5.3 reader from a CDN:
 | Import | Content |
 |---|---|
 | `chronozarr` | `openStore(url, options)` and the `ChronoStore` that it resolves to |
+| `chronozarr/history` | `readPixelHistory`, opt-in single-pixel time series at native resolution |
 | `chronozarr/maplibre` | `ChronozarrLayer`, a MapLibre GL JS custom layer |
 | `chronozarr/decode-worker` | The module worker that `openStore` starts for decoding |
 | `chronozarr/geolibre` | `createChronozarrPlugin`, a GeoLibre plugin that adds a store as a MapLibre layer |

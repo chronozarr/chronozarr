@@ -16,12 +16,12 @@ Depth: https://chronozarr.org/llms.txt lists every page, https://chronozarr.org/
 
 ## Install
 
-These instructions target package 0.5.2, which requires Python 3.11+. Choose the installation for the user's task.
+These instructions target package 0.6.0, which requires Python 3.11+. Choose the installation for the user's task.
 
 For terminal commands only:
 
 ```bash
-uv tool install --python 3.13 'chronozarr[geo]==0.5.2'
+uv tool install --python 3.13 'chronozarr[geo]==0.6.0'
 ```
 
 For a script or notebook, use a uv project in the working folder. For the quickstart, this is the folder containing `my_store`. If that folder is not already a project, create one there:
@@ -33,12 +33,12 @@ uv init --bare --python 3.13
 Then install the library in that project:
 
 ```bash
-uv add 'chronozarr[geo]==0.5.2'
+uv add 'chronozarr[geo]==0.6.0'
 ```
 
-Use `uv run python` to start Python in that folder, `uv run python your_script.py` to run a script, and `uv run chronozarr ...` for commands in the project. Relative paths such as `"my_store"` are resolved from the working folder; use the store's actual path if it is elsewhere. A notebook must use the project's environment as its kernel. A tool install does not make the package importable in a separate script or notebook. In an existing Python 3.11+ environment, use `python -m pip install 'chronozarr[geo]==0.5.2'` instead. For a one-off command, use `uvx --from 'chronozarr[geo]==0.5.2' chronozarr --help`.
+Use `uv run python` to start Python in that folder, `uv run python your_script.py` to run a script, and `uv run chronozarr ...` for commands in the project. Relative paths such as `"my_store"` are resolved from the working folder; use the store's actual path if it is elsewhere. A notebook must use the project's environment as its kernel. A tool install does not make the package importable in a separate script or notebook. In an existing Python 3.11+ environment, use `python -m pip install 'chronozarr[geo]==0.6.0'` instead. For a one-off command, use `uvx --from 'chronozarr[geo]==0.6.0' chronozarr --help`.
 
-Extras: `geo` (rasterio: GeoTIFF/COG input, `export-cog`, `stac`; pyproj: `link --lonlat` for a projected store), `netcdf` (with cftime), `cftime` (a Zarr store on a `360_day`, `noleap`, `all_leap` or `julian` calendar), `s3` (list an `s3://` prefix in `convert`), `dask` (`chunks=` in xarray), `notebook` (`chronozarr.view`, `chronozarr.player`), `publish` (`chronozarr publish` to S3, R2 and other S3-compatible hosts), `publish-gcs` (`gs://`), `publish-azure` (`az://`), `leafmap` (`chronozarr.add_chronozarr`, a layer on a leafmap map), `geemap` (the same on a geemap map), `ingest` (the Sentinel-2 example in a repository checkout). Run `chronozarr <command> --help` for exact options.
+Extras: `geo` (rasterio: GeoTIFF/COG input, `export-cog`, `stac`; pyproj: `link --lonlat` for a projected store), `netcdf` (with cftime), `cftime` (a Zarr store on a `360_day`, `noleap`, `all_leap` or `julian` calendar), `icechunk` (Icechunk selection inputs), `s3` (list an `s3://` prefix in `convert`), `dask` (`chunks=` in xarray), `notebook` (`chronozarr.view`, `chronozarr.player`), `publish` (`chronozarr publish` to S3, R2 and other S3-compatible hosts), `publish-gcs` (`gs://`), `publish-azure` (`az://`), `leafmap` (`chronozarr.add_chronozarr`, a layer on a leafmap map), `geemap` (the same on a geemap map). In a repository checkout, `uv sync --group ingest` and `uv sync --group nisar` install the example pipelines. Run `chronozarr <command> --help` for exact options.
 
 ## Which command
 
@@ -50,7 +50,7 @@ Extras: `geo` (rasterio: GeoTIFF/COG input, `export-cog`, `stac`; pyproj: `link 
 | Dates not in the file names, files at URLs, or PNG frames | A manifest (`.csv` with `uri,datetime[,bands]`, or `.json`) passed to `convert`. `--write-manifest` saves what a directory scan found. PNG frames need a world file or `.png.aux.xml`, or `--crs` and `--bounds`; palette PNGs are refused (`/guides/png-frames.md`) |
 | A NetCDF file or a Zarr array | `chronozarr convert SRC OUT --variable NAME` (`--dims` for unusual dim names). `--resampling`, `--transform`, `--shape` and `--bounds` do not apply here. A time axis on a `360_day`, `noleap`, `all_leap` or `julian` calendar (CMIP6) needs the `cftime` extra and `--calendar-to-gregorian date`, which keeps each step's date and time of day as a Gregorian timestamp and records the calendar in the store's provenance; `date-or-month-end` also moves a date Gregorian lacks (30 February) to the last day of its month. Use `convert` for these existing variables and their CF metadata. The separate in-memory `encode` interface requires literal `(time, band, y, x)` dimensions; see `/reference/cli.md` |
 | An xarray DataArray in memory | `chronozarr.encode(da, "OUT", crs="EPSG:32631")`; `da` has dims `(time, band, y, x)` |
-| Sentinel-2 imagery for an area and dates | A repository checkout: `uv sync --extra ingest`, then `uv run python examples/sentinel2_pc/ingest.py --bbox W S E N --name NAME --start 2024-06-01 --end 2024-08-31 --out-dir DIR` (or `--aoi-file area.geojson`). Not an installed command. See `/guides/sentinel-2.md` |
+| Sentinel-2 imagery for an area and dates | A repository checkout: `uv sync --group ingest`, then `uv run python examples/sentinel2_pc/ingest.py --bbox W S E N --name NAME --start 2024-06-01 --end 2024-08-31 --out-dir DIR` (or `--aoi-file area.geojson`). Not an installed command. See `/guides/sentinel-2.md` |
 | A store path or URL to analyze | `xr.open_dataset(path_or_url, engine="chronozarr")`, or `chronozarr.open_store(path_or_url)`. See `/guides/analyze.md` |
 | A store to inspect or check | `chronozarr info STORE`, `chronozarr validate STORE` (exit 1 if it does not conform) |
 | New timesteps for an existing store | `chronozarr append STORE INPUT` (in place; see traps), then `chronozarr publish STORE --destination SAME_PREFIX --update` for a published copy |

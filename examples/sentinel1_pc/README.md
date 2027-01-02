@@ -7,7 +7,7 @@
 The public store `https://data.chronozarr.org/ucayali_santa_maria/s1-rtc-monthly-v1` covers the same box as the Sentinel-2 store `ucayali_santa_maria_v03`, the Santa María reach of the Ucayali River in Peru, on the same grid coarsened 2x: its 20 m pixels are the pixels of that store's level 1. Radar sees through the wet-season cloud that leaves gaps in the optical months. It holds relative orbit 171 descending from 2017-01 to 2026-09: 309 acquisitions in 110 monthly composites. Seven months have no acquisition on that orbit (2018-07 to 2018-10 and 2022-01 to 2022-03, after Sentinel-1B failed) and are left out of the time axis. It was built with:
 
 ```sh
-uv sync --extra ingest
+uv sync --group ingest
 uv run python examples/sentinel1_pc/ingest.py --bbox -75.13 -7.76 -74.88 -7.51 \
     --name ucayali_santa_maria --start 2017-01-01 --end 2026-09-30
 ```

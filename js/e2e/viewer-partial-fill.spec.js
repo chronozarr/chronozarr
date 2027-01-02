@@ -428,3 +428,70 @@ for (const { name, budget } of [{ name: 'sweep', budget: 98304 }, { name: 'packe
     await page.evaluate(() => window.drainFillTasks());
   }
 });
+
+test('cache admission failure defers buffer-pump aborts so synchronous abort listeners cannot corrupt replacement opens', async ({ page, servers }) => {
+  const { files } = buildSyntheticStore({
+    dtype: 'uint16', nTime: 40, nBand: 1, height: 128, width: 128, chunk: 64,
+    nLevels: 2, sharded: false, consolidated: true, nodata: null,
+  });
+  const scrubStore = `${servers.appUrl}/scrub-capacity/`;
+  await page.route(`${scrubStore}**`, (route) => {
+    const key = new URL(route.request().url()).pathname.slice('/scrub-capacity'.length);
+    const bytes = files.get(key);
+    return route.fulfill({ status: bytes ? 200 : 404, body: bytes ? Buffer.from(bytes) : '' });
+  });
+  await openViewer(page, servers, `${url}/replacement/`);
+  const result = await page.evaluate(async ({ scrubStore, replacement }) => {
+    const { viewer } = window.chronozarr;
+    let heldPumpFetch = false;
+    let reentered = false;
+    let replacementOpen;
+    let replacementSettled;
+    const customFetch = (request) => {
+      if (/\/0\/data\/c\/1\//.test(request.url) && !heldPumpFetch) {
+        heldPumpFetch = true;
+        request.signal.addEventListener('abort', () => {
+          reentered = true;
+          replacementOpen = viewer.loadStore(replacement, { workers: 0 });
+          replacementSettled = viewer.whenSettled();
+        }, { once: true });
+        return new Promise((_, reject) => {
+          request.signal.addEventListener('abort', () => reject(request.signal.reason), { once: true });
+        });
+      }
+      return fetch(request);
+    };
+    await viewer.loadStore(scrubStore, {
+      workers: 0,
+      fetch: customFetch,
+      startTime: (store) => { store.holdDemand(); return 0; },
+    });
+    await viewer.whenSettled();
+    viewer.play();
+    for (let i = 0; i < 60 && !heldPumpFetch; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    viewer.store.setBudgets({ totalBytes: 0, decodedBytes: 0, compressedBytes: 0 });
+    viewer.goToTime(15, { playing: true });
+    viewer.renderNow();
+    for (let i = 0; i < 60 && !reentered; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    await replacementOpen;
+    const settled = await replacementSettled;
+    return {
+      heldPumpFetch,
+      reentered,
+      settled,
+      overlayVisible: document.getElementById('error-overlay').classList.contains('visible'),
+      storeUrl: viewer.store?.url,
+    };
+  }, { scrubStore, replacement: `${url}/replacement/` });
+  expect(result).toMatchObject({
+    heldPumpFetch: true,
+    reentered: true,
+    settled: { store: 'open', frame: 'settled', error: null },
+    overlayVisible: false,
+    storeUrl: `${url}/replacement/`,
+  });
+});

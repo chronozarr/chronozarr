@@ -5,6 +5,15 @@
     "history": {
       "indexUrl": "https://data.chronozarr.org/ucayali_santa_maria_v03_history_a162db9e7225/history/",
       "manifestSha256": "a162db9e722546b3c39b75d0e5952ec60da3b610920ee4c52a15fec4b42edeb1"
+    },
+    "overviewHistory": {
+      "indexUrl": "https://data.chronozarr.org/ucayali_santa_maria_v03_overview_history_36f98a0e2f6c/",
+      "manifestSha256": "36f98a0e2f6c6d2f6161d680d1bec55e7271fec9919b148b286292bb027dde1b",
+      "levels": [
+        2,
+        3,
+        4
+      ]
     }
   },
   {

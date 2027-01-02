@@ -30,7 +30,7 @@ function pack(shards) {
   return { bytes, offsets };
 }
 
-export async function fixture(dtype = 'uint16', mask = true, { etags = true, version = 0, variable, bandObjects, complete = false } = {}) {
+export async function fixture(dtype = 'uint16', mask = true, { etags = true, version = 0, variable, bandObjects, complete = false, profileAttribute = true } = {}) {
   const fill = dtype === 'int16' ? -51 : 0;
   const value = (t, b) => t === 4 || (t === 17 && b === 1) ? fill :
     dtype === 'int16' ? -25 * t - b - 1 - version : 11 * t + b + 1 + version;
@@ -51,7 +51,9 @@ export async function fixture(dtype = 'uint16', mask = true, { etags = true, ver
   const configure = (kind) => {
     const path = '/0/' + kind + '/zarr.json';
     const meta = JSON.parse(new TextDecoder().decode(source.files.get(path)));
-    if (kind === 'data') meta.attributes = { ...meta.attributes, chronozarr_storage_profile: 'exact-pixel-history-v1' };
+    if (kind === 'data' && profileAttribute) {
+      meta.attributes = { ...meta.attributes, chronozarr_storage_profile: 'exact-pixel-history-v1' };
+    }
     meta.chunk_grid.configuration.chunk_shape = kind === 'data' ? [1, nBand, edge, edge] : [1, edge, edge];
     meta.codecs = [{ name: 'sharding_indexed', configuration: {
       chunk_shape: kind === 'data' ? [1, 1, 32, 32] : [1, 32, 32],
